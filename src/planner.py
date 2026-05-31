@@ -129,7 +129,7 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if not low or low in {"мм", "мммм", "м", "мда", "а", "э", "эх", "ok", "ясно", "яснопонятно"}:
             return True
 
         # Prevent very short responses
@@ -192,7 +192,16 @@ class AgentPlanner:
         )
 
     def _read_limit_from_text(self, low: str) -> int:
+        # Keywords for 50-80 dynamic window
         deep_triggers = [
+            "что обсуждали",
+            "сводка",
+            "что там было",
+            "а еще",
+            "что еще",
+            "подробнее",
+            "коротко",
+            "что происходило",
             "подроб",
             "полностью",
             "полный",
@@ -207,30 +216,17 @@ class AgentPlanner:
             "развёрнуто",
             "детально",
             "досконально",
-            "что обсуждали",
-            "что происходило",
-            "что там писали",
-            "что писали",
-            "сводка",
-            "а еще",
-            "что еще",
-            "подробнее",
-            "коротко",
         ]
         summary_triggers = [
             "дай сводку",
             "короткую сводку",
-            "сводку",
-            "что обсуждали",
             "обсуждали",
-            "что там было",
             "что там писали",
             "что писали",
             "о чем говорили",
             "о чём говорили",
             "расскажи",
             "поясни",
-            "что происходило",
         ]
         latest_triggers = [
             "последнее",
@@ -692,8 +688,7 @@ class AgentPlanner:
         last_action = (meta.get("last_action_type") or "").strip().lower()
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
-        last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
@@ -738,6 +733,10 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+            # Enforce dynamic reading limit for read_channel action
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -830,7 +829,8 @@ class AgentPlanner:
 
     def should_summarize(self, channel_id: str) -> bool:
         meta = self.store.get_channel_meta(channel_id) or {}
-        return (int(meta.get("message_count") or 0) - int(meta.get("last_summary_count") or 0)) >= self.settings.summary_trigger_messages
+        # Invalidate after 10 messages
+        return (int(meta.get("message_count") or 0) - int(meta.get("last_summary_count") or 0)) >= 10
 
     def _parse_db_timestamp(self, ts_str: str) -> float:
         if not ts_str:
@@ -884,6 +884,11 @@ class AgentPlanner:
         if len(participants_ids) < 2:
             return None
 
+        # Probabilistic roll: 30% chance to even consider it if it's an active conversation
+        import random
+        if random.random() > 0.3:
+            return None
+
         # Build participants info
         participants = []
         seen = set()
@@ -919,6 +924,9 @@ class AgentPlanner:
         return payload, last_interjection_at, last_emoji_at
 
     async def run_autonomy(self, message: discord.Message) -> Dict[str, Any]:
+        # Always record check state to enforce 2-minute global cooldown
+        self.store.record_autonomy_state(str(message.channel.id))
+
         res = self.maybe_autonomy_prompt(message)
         if not res:
             return {"action": "ignore"}
