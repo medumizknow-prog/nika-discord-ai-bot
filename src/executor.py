@@ -91,8 +91,13 @@ class ActionExecutor:
             if token in member.display_name.lower() or token in member.name.lower():
                 return member
         rows = self.store.cur.execute(
-            "SELECT user_id FROM profiles WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(preferred_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?) LIMIT 10",
-            (f"%{token}%", f"%{token}%", f"%{token}%"),
+            """
+            SELECT user_id FROM profiles WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(preferred_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?)
+            UNION
+            SELECT user_id FROM user_cards WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?)
+            LIMIT 10
+            """,
+            (f"%{token}%", f"%{token}%", f"%{token}%", f"%{token}%", f"%{token}%"),
         ).fetchall()
         for row in rows:
             try:
@@ -181,12 +186,15 @@ class ActionExecutor:
                     break
 
             if not items:
+                # Preserve anchors to avoid breaking pagination logic when history return is empty.
+                last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
                 self.store.record_read_state(
                     str(message.channel.id),
                     target_channel_id=str(channel.id),
                     limit=limit,
-                    first_message_id="",
-                    last_message_id="",
+                    anchor_message_id=(last_meta.get("last_read_anchor_message_id") or ""),
+                    first_message_id=(last_meta.get("last_read_first_message_id") or ""),
+                    last_message_id=(last_meta.get("last_read_last_message_id") or ""),
                 )
                 return {
                     "kind": "observation",

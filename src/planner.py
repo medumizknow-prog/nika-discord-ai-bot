@@ -129,7 +129,7 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if not low or low in {"мм", "мммм", "м", "мда", "а", "э", "эх", "ok", "ясно", "яснопонятно"}:
             return True
 
         # Prevent very short responses
@@ -685,6 +685,9 @@ class AgentPlanner:
 
         direct = self.direct_parser.parse(message, user_text)
         if direct:
+            # Enforce dynamic limit even for direct parser if it suggests read_channel
+            if direct.get("action") == "read_channel":
+                direct["limit"] = self._read_limit_from_text((user_text or "").lower())
             return direct
 
         low = (user_text or "").lower().strip()
@@ -742,6 +745,9 @@ class AgentPlanner:
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
                     continue
+            elif action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+
             return action
 
         return {"action": "ignore"}
@@ -852,6 +858,11 @@ class AgentPlanner:
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
+        # Probabilistic decision
+        import random
+        if random.random() > 0.3:
+            return None
+
         # Anti-spam cooldowns
         import time
         now = time.time()
@@ -919,6 +930,10 @@ class AgentPlanner:
         return payload, last_interjection_at, last_emoji_at
 
     async def run_autonomy(self, message: discord.Message) -> Dict[str, Any]:
+        # Record attempt immediately to enforce global cooldown
+        cid = str(message.channel.id)
+        self.store.record_autonomy_state(cid)
+
         res = self.maybe_autonomy_prompt(message)
         if not res:
             return {"action": "ignore"}
