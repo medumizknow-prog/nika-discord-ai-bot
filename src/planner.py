@@ -129,7 +129,8 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        # Filter out filler garbage and short utterances
+        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok", "ясно", "яснопонятно"}:
             return True
 
         # Prevent very short responses
@@ -188,6 +189,7 @@ class AgentPlanner:
                 "earlier",
                 "до этого",
                 "раньше",
+                "before",
             ]
         )
 
@@ -213,9 +215,14 @@ class AgentPlanner:
             "что писали",
             "сводка",
             "а еще",
+            "а ещё",
+            "еще",
+            "ещё",
             "что еще",
+            "что ещё",
             "подробнее",
             "коротко",
+            "что там было",
         ]
         summary_triggers = [
             "дай сводку",
@@ -231,6 +238,10 @@ class AgentPlanner:
             "расскажи",
             "поясни",
             "что происходило",
+            "а еще",
+            "что еще",
+            "подробнее",
+            "коротко",
         ]
         latest_triggers = [
             "последнее",
@@ -372,26 +383,19 @@ class AgentPlanner:
             "display_name": message.author.display_name,
             "messages_seen": seen,
         }
-        if summary:
-            updates["summary"] = summary
-        if interests:
-            updates["interests"] = interests
-        if communication_style:
-            updates["communication_style"] = communication_style
-        if traits:
-            updates["traits"] = traits
-        if relationship:
-            updates["relationship"] = relationship
-        if relationship_trend:
-            updates["relationship_trend"] = relationship_trend
-        if opinion:
-            updates["opinion"] = opinion
-        if topics:
-            updates["topics"] = topics
-        if activity_level:
-            updates["activity_level"] = activity_level
-        if behaviors:
-            updates["behaviors"] = behaviors
+        if summary: updates["summary"] = summary
+        if interests: updates["interests"] = interests
+        if communication_style: updates["communication_style"] = communication_style
+        if traits: updates["traits"] = traits
+        if relationship: updates["relationship"] = relationship
+        if relationship_trend: updates["relationship_trend"] = relationship_trend
+        if opinion: updates["opinion"] = opinion
+        if topics: updates["topics"] = topics
+        if activity_level: updates["activity_level"] = activity_level
+        if behaviors: updates["behaviors"] = behaviors
+        if raw.get("affinity") is not None:
+            try: updates["affinity"] = int(raw["affinity"])
+            except: pass
         if notes:
             existing_note = (self.store.get_user_card(uid) or {}).get("notes") or ""
             merged_notes = f"{existing_note}; {notes}".strip("; ").strip()
@@ -738,6 +742,10 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+            # Strictly override limit for any read_channel action
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -793,7 +801,7 @@ class AgentPlanner:
         last_summary_count = int(meta.get("last_summary_count") or 0)
         current_count = int(meta.get("message_count") or 0)
 
-        # Cache for 20 minutes unless significant activity (>10 new messages)
+        # Cache for 20 minutes (1200s) unless significant activity (>10 new messages)
         if not force and last_summary_ts > 0:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
@@ -849,6 +857,11 @@ class AgentPlanner:
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
             return None
 
+        # 30% probabilistic roll to decide whether to consider autonomy.
+        import random
+        if random.random() > 0.3:
+            return None
+
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
@@ -868,19 +881,21 @@ class AgentPlanner:
             return None
 
         # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
-        active_msgs = []
+        # Ensuring bot messages are excluded from the counts.
+        active_user_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
-            active_msgs.append(r)
+            if (r.get("role") or "").lower() == "user":
+                active_user_msgs.append(r)
 
-        if len(active_msgs) < 5:
+        if len(active_user_msgs) < 5:
             return None
 
-        participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
+        participants_ids = {r.get("speaker_id") for r in active_user_msgs if r.get("speaker_id")}
         if len(participants_ids) < 2:
             return None
 
@@ -919,6 +934,14 @@ class AgentPlanner:
         return payload, last_interjection_at, last_emoji_at
 
     async def run_autonomy(self, message: discord.Message) -> Dict[str, Any]:
+        cid = str(message.channel.id)
+        # Record the check attempt immediately to update global cooldown.
+        current_meta = self.store.get_channel_meta(cid) or {}
+        self.store.record_autonomy_state(
+            cid,
+            count=int(current_meta.get("message_count") or 0),
+        )
+
         res = self.maybe_autonomy_prompt(message)
         if not res:
             return {"action": "ignore"}
@@ -930,17 +953,17 @@ class AgentPlanner:
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Enforce hard cooldowns
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200: # 20 min interjection cooldown
                 return {"action": "ignore"}
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300: # 5 min emoji cooldown
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:
             text = (raw.get("text") or raw.get("message") or "").strip()
-            if text and not self._looks_like_echo(text, "", self.store.get_recent_history(str(message.channel.id), 5)):
+            if text and not self._looks_like_echo(text, "", self.store.get_recent_history(cid, 5)):
                 return {"action": "reply", "text": text}
             return {"action": "ignore"}
 

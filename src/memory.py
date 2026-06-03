@@ -54,6 +54,20 @@ class MemoryStore:
 
     def _setup_schema(self):
         self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+
+        self.cur.execute("""
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             channel_id TEXT NOT NULL,
@@ -206,6 +220,8 @@ class MemoryStore:
         self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
         self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
         self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "topics TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "opinion TEXT DEFAULT ''")
 
         # other channel_meta migrations
         self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
@@ -810,10 +826,13 @@ class MemoryStore:
         updates = {
             "last_autonomy_count": int(count or 0),
             "last_autonomy_at": now_ts,
-            "last_interjection_type": interjection_type or "",
         }
+        if interjection_type:
+             updates["last_interjection_type"] = interjection_type
+
         if action_type:
             updates["last_action_type"] = action_type
+
         if interjection_type in {"reply", "short_interject", "contextual_reply"}:
             updates["last_interjection_at"] = now_ts
         elif interjection_type == "react":

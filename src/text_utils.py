@@ -21,19 +21,32 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
     if na == nb:
         return True
 
-    if na in nb or nb in na:
-        shorter = min(len(na), len(nb))
-        longer = max(len(na), len(nb))
-        if longer > 0 and (shorter / longer) >= threshold:
-            return True
-
+    # Simple Jaccard similarity for word sets
     words_a = set(na.split())
     words_b = set(nb.split())
-
     if words_a and words_b:
         overlap = len(words_a & words_b)
         union = len(words_a | words_b)
-        if union > 0 and (overlap / union) >= threshold:
+        jaccard = overlap / union
+        if jaccard >= threshold:
+            return True
+
+    # Character-level overlap for short strings or minor variations
+    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(longer) > 0:
+        # Check if one is a substring of the other with high length ratio
+        if shorter in longer and (len(shorter) / len(longer)) >= threshold:
+            return True
+
+        # Very basic character overlap count
+        common = 0
+        s_list = list(shorter)
+        for char in longer:
+            if char in s_list:
+                common += 1
+                s_list.remove(char)
+        char_sim = common / len(longer)
+        if char_sim >= threshold:
             return True
 
     return False
