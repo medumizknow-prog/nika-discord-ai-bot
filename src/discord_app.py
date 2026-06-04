@@ -146,6 +146,7 @@ class NikaDiscordClient(discord.Client):
                 last_action_type="read_channel",
                 last_target_channel_id=str(result.get("channel_id") or ""),
                 last_read_limit=int(result.get("limit") or 0),
+                last_read_anchor_message_id=str(result.get("anchor_message_id") or result.get("first_message_id") or ""),
                 last_read_first_message_id=str(result.get("first_message_id") or ""),
                 last_read_last_message_id=str(result.get("last_message_id") or ""),
             )

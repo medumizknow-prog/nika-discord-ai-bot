@@ -6,7 +6,9 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    text = text.replace("ё", "е")
+    # Preserve Cyrillic, Latin, numbers and spaces. Remove others.
+    text = re.sub(r"[^a-zа-я0-9\s]", "", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -21,12 +23,15 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
     if na == nb:
         return True
 
-    if na in nb or nb in na:
-        shorter = min(len(na), len(nb))
-        longer = max(len(na), len(nb))
-        if longer > 0 and (shorter / longer) >= threshold:
+    # Character-level overlap
+    shorter_text = na if len(na) < len(nb) else nb
+    longer_text = nb if len(na) < len(nb) else na
+
+    if shorter_text in longer_text:
+        if len(longer_text) > 0 and (len(shorter_text) / len(longer_text)) >= threshold:
             return True
 
+    # Word-set Jaccard
     words_a = set(na.split())
     words_b = set(nb.split())
 
