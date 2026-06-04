@@ -129,7 +129,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        filler = {
+            "мм", "ммм", "мммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "ого", "угу",
+            "пон", "понятно", "ага", "и че", "и че"
+        }
+        if not low or low in filler:
             return True
 
         # Prevent very short responses
@@ -216,6 +221,8 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "что там было",
+            "что происходило",
         ]
         summary_triggers = [
             "дай сводку",
@@ -699,7 +706,7 @@ class AgentPlanner:
             # If summary requested specifically and we have a fresh one
             if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
                 # But if they also say "more" or "earlier", we should probably read more
-                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
+                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before", "what else", "continue", "дальше"]):
                     return {"action": "reply", "text": last_read_summary}
 
             # Anchor-based pagination
@@ -863,11 +870,19 @@ class AgentPlanner:
         if now - last_autonomy_at < 120: # 2 min global
             return None
 
+        # Update last_autonomy_at to enforce global cooldown for every check attempt
+        self.store.record_autonomy_state(cid)
+
+        # Probabilistically decide to even consider autonomy (30%)
+        import random
+        if random.random() > 0.3:
+            return None
+
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
             return None
 
-        # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
+        # Detect active conversation: >=5 messages, >=2 distinct user-role participants, within last 10 minutes
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
@@ -880,7 +895,8 @@ class AgentPlanner:
         if len(active_msgs) < 5:
             return None
 
-        participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
+        # Use only 'user' role for participant count to avoid triggering on bots
+        participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user" and r.get("speaker_id")}
         if len(participants_ids) < 2:
             return None
 
