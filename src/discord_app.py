@@ -140,9 +140,11 @@ class NikaDiscordClient(discord.Client):
             self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, composed)
 
             # Cache the summary for follow-ups and future snapshot context.
+            import datetime
             self.store.update_channel_meta(
                 channel_id,
                 last_read_summary=composed,
+                summary_timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 last_action_type="read_channel",
                 last_target_channel_id=str(result.get("channel_id") or ""),
                 last_read_limit=int(result.get("limit") or 0),
