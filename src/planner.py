@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
+import random
 import re
+import time
 from typing import Any, Dict, List
 
 import discord
@@ -129,7 +132,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        garbage = {
+            "мм", "ммм", "мммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и чё", "и че"
+        }
+        if not low or low in garbage:
             return True
 
         # Prevent very short responses
@@ -193,44 +201,26 @@ class AgentPlanner:
 
     def _read_limit_from_text(self, low: str) -> int:
         deep_triggers = [
-            "подроб",
-            "полностью",
-            "полный",
-            "весь",
-            "вся",
-            "все сообщения",
-            "всё сообщение",
-            "вся переписка",
-            "всю переписку",
-            "полную сводку",
+            "что обсуждали",
+            "что происходило",
+            "что там было",
+            "подробнее",
             "развернуто",
             "развёрнуто",
             "детально",
-            "досконально",
-            "что обсуждали",
-            "что происходило",
-            "что там писали",
-            "что писали",
-            "сводка",
+            "полностью",
             "а еще",
+            "а ещё",
             "что еще",
-            "подробнее",
-            "коротко",
+            "что ещё",
         ]
         summary_triggers = [
-            "дай сводку",
-            "короткую сводку",
-            "сводку",
-            "что обсуждали",
-            "обсуждали",
-            "что там было",
+            "сводка",
+            "коротко",
             "что там писали",
             "что писали",
             "о чем говорили",
             "о чём говорили",
-            "расскажи",
-            "поясни",
-            "что происходило",
         ]
         latest_triggers = [
             "последнее",
@@ -702,13 +692,14 @@ class AgentPlanner:
                 if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
                     return {"action": "reply", "text": last_read_summary}
 
-            # Anchor-based pagination
-            return {
-                "action": "read_channel",
-                "channel": last_channel,
-                "limit": self._read_limit_from_text(low),
-                "before": last_read_anchor,
-            }
+            # Anchor-based pagination for older messages
+            if any(k in low for k in ["continue", "more", "what else", "before that", "earlier", "а еще", "дальше", "что еще", "до этого", "раньше"]):
+                 return {
+                    "action": "read_channel",
+                    "channel": last_channel,
+                    "limit": self._read_limit_from_text(low),
+                    "before": last_read_anchor or meta.get("last_read_first_message_id"),
+                }
 
         # Bounded retries for duplicate/echo prevention
         for attempt in range(2):
@@ -853,7 +844,6 @@ class AgentPlanner:
         meta = self.store.get_channel_meta(cid) or {}
 
         # Anti-spam cooldowns
-        import time
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
@@ -863,7 +853,11 @@ class AgentPlanner:
         if now - last_autonomy_at < 120: # 2 min global
             return None
 
-        recent_rows = self.store.get_recent_history_rows(cid, 20)
+        # 30% probabilistic decide to even consider autonomy
+        if random.random() > 0.3:
+            return None
+
+        recent_rows = self.store.get_recent_history_rows(cid, 30)
         if not recent_rows:
             return None
 
@@ -871,7 +865,7 @@ class AgentPlanner:
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
@@ -937,6 +931,13 @@ class AgentPlanner:
         elif action == "react":
             if now - last_emoji_at < 300: # 5 min
                 return {"action": "ignore"}
+
+        # Record autonomy state only if we actually decide to act
+        if action != "ignore":
+             self.store.record_autonomy_state(
+                str(message.channel.id),
+                interjection_type=action,
+            )
 
         if action in {"reply", "short_interject", "contextual_reply"}:
             text = (raw.get("text") or raw.get("message") or "").strip()
