@@ -54,6 +54,20 @@ class MemoryStore:
 
     def _setup_schema(self):
         self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+
+        self.cur.execute("""
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             channel_id TEXT NOT NULL,
@@ -277,11 +291,22 @@ class MemoryStore:
         self.upsert_profile_fields(user_id, notes=new_notes)
 
     def adjust_affinity(self, user_id: str, delta: int) -> None:
+        # Update both legacy profiles and new user_cards for consistency
         self.cur.execute(
             """
             UPDATE profiles
             SET affinity = COALESCE(affinity, 0) + ?,
                 last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
+        self.cur.execute(
+            """
+            UPDATE user_cards
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
             WHERE user_id = ?
             """,
             (delta, user_id),
@@ -786,15 +811,21 @@ class MemoryStore:
         first_message_id: str = "",
         last_message_id: str = "",
     ) -> None:
-        self.update_channel_meta(
-            channel_id,
-            last_action_type="read_channel",
-            last_target_channel_id=target_channel_id or "",
-            last_read_limit=int(limit or 0),
-            last_read_anchor_message_id=anchor_message_id or "",
-            last_read_first_message_id=first_message_id or "",
-            last_read_last_message_id=last_message_id or "",
-        )
+        updates: Dict[str, Any] = {
+            "last_action_type": "read_channel",
+        }
+        if target_channel_id:
+            updates["last_target_channel_id"] = target_channel_id
+        if limit:
+            updates["last_read_limit"] = int(limit)
+        if anchor_message_id:
+            updates["last_read_anchor_message_id"] = anchor_message_id
+        if first_message_id:
+            updates["last_read_first_message_id"] = first_message_id
+        if last_message_id:
+            updates["last_read_last_message_id"] = last_message_id
+
+        self.update_channel_meta(channel_id, **updates)
 
     def record_autonomy_state(
         self,
