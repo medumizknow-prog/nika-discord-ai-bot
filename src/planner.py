@@ -129,7 +129,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        # Filter filler garbage and minor variations
+        garbage = {
+            "мм", "мммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и чё"
+        }
+        if not low or low in garbage:
             return True
 
         # Prevent very short responses
@@ -742,6 +747,10 @@ class AgentPlanner:
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
                     continue
+
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+
             return action
 
         return {"action": "ignore"}
@@ -849,6 +858,11 @@ class AgentPlanner:
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
             return None
 
+        # 30% probabilistic roll to avoid being too intrusive
+        import random
+        if random.random() > 0.3:
+            return None
+
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
@@ -880,7 +894,11 @@ class AgentPlanner:
         if len(active_msgs) < 5:
             return None
 
-        participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
+        # Distinct user count: only count users with role == 'user'
+        participants_ids = {
+            r.get("speaker_id") for r in active_msgs
+            if (r.get("role") or "").lower() == "user" and r.get("speaker_id")
+        }
         if len(participants_ids) < 2:
             return None
 
