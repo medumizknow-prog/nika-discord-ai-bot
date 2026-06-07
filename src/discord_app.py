@@ -88,6 +88,14 @@ class NikaDiscordClient(discord.Client):
             auto = await self.planner.run_autonomy(message)
             if auto.get("action") in {"react", "post_thought", "reply"}:
                 try:
+                    # Mark action type for cooldown before execution to ensure strictness
+                    current_meta = self.store.get_channel_meta(channel_id) or {}
+                    self.store.record_autonomy_state(
+                        channel_id,
+                        count=int(current_meta.get("message_count") or 0),
+                        interjection_type=auto.get("action") or "",
+                    )
+
                     result = await self.executor.execute(message, auto)
 
                     # Silent autonomy for react/post_thought, visible interjection for reply.
@@ -103,14 +111,6 @@ class NikaDiscordClient(discord.Client):
                     elif result.get("kind") == "status" and result.get("text"):
                         # Future non-silent autonomous actions may use this.
                         self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
-
-                    # Mark cooldown after autonomous intervention.
-                    current_meta = self.store.get_channel_meta(channel_id) or {}
-                    self.store.record_autonomy_state(
-                        channel_id,
-                        count=int(current_meta.get("message_count") or 0),
-                        interjection_type=auto.get("action") or "",
-                    )
                 except Exception as e:
                     print(f"[AUTONOMY ERROR] {e}")
             return
