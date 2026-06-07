@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import random
 from typing import Any, Dict, List
 
 import discord
@@ -129,7 +130,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        degenerate = {
+            "мм", "мммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и чё", "и че"
+        }
+        if not low or low in degenerate:
             return True
 
         # Prevent very short responses
@@ -849,6 +855,10 @@ class AgentPlanner:
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
             return None
 
+        # 30% probabilistic roll to decide whether to consider active conversations
+        if random.random() > 0.3:
+            return None
+
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
@@ -926,6 +936,11 @@ class AgentPlanner:
         prompt, last_interjection_at, last_emoji_at = res
         import time
         now = time.time()
+
+        # Mark cooldown after autonomy check to ensure global timer is strictly enforced
+        cid = str(message.channel.id)
+        current_meta = self.store.get_channel_meta(cid) or {}
+        self.store.record_autonomy_state(cid, count=int(current_meta.get("message_count") or 0))
 
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
