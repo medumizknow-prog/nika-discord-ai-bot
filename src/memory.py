@@ -67,7 +67,19 @@ class MemoryStore:
         )
         """)
 
-
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -282,6 +294,16 @@ class MemoryStore:
             UPDATE profiles
             SET affinity = COALESCE(affinity, 0) + ?,
                 last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
+        self.cur.execute(
+            """
+            UPDATE user_cards
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
             WHERE user_id = ?
             """,
             (delta, user_id),
@@ -784,6 +806,7 @@ class MemoryStore:
         limit: int = 0,
         anchor_message_id: str = "",
         first_message_id: str = "",
+        last_read_last_message_id: str = "",
         last_message_id: str = "",
     ) -> None:
         self.update_channel_meta(
@@ -793,7 +816,7 @@ class MemoryStore:
             last_read_limit=int(limit or 0),
             last_read_anchor_message_id=anchor_message_id or "",
             last_read_first_message_id=first_message_id or "",
-            last_read_last_message_id=last_message_id or "",
+            last_read_last_message_id=last_read_last_message_id or last_message_id or "",
         )
 
     def record_autonomy_state(

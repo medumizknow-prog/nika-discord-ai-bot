@@ -129,7 +129,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        degenerate = {
+            "мм", "ммм", "мммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и че", "и че", "и чё", "ичё"
+        }
+        if not low or low in degenerate:
             return True
 
         # Prevent very short responses
@@ -216,6 +221,14 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "сводка",
+            "что обсуждали",
+            "что там было",
+            "а еще",
+            "что еще",
+            "подробнее",
+            "коротко",
+            "что происходило",
         ]
         summary_triggers = [
             "дай сводку",
@@ -742,6 +755,8 @@ class AgentPlanner:
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
                     continue
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
             return action
 
         return {"action": "ignore"}
@@ -849,6 +864,11 @@ class AgentPlanner:
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
             return None
 
+        # Probabilistic roll: 30% chance to even consider autonomy
+        import random
+        if random.random() > 0.3:
+            return None
+
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
@@ -867,11 +887,11 @@ class AgentPlanner:
         if not recent_rows:
             return None
 
-        # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
+        # Detect active conversation: >=5 messages, >=2 distinct users (excluding bots), within last 10 minutes
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
@@ -930,12 +950,12 @@ class AgentPlanner:
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Hard cooldowns: interjection (20m), emoji (5m)
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200:
                 return {"action": "ignore"}
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300:
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:

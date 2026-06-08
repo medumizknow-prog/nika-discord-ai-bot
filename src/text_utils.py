@@ -6,7 +6,11 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    # Replace ё with е for better comparison
+    text = text.replace("ё", "е")
+    # Keep alphanumeric characters including Cyrillic and Latin
+    text = re.sub(r"[^a-z0-9а-я]", " ", text, flags=re.IGNORECASE)
+    # Collapse whitespace
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
