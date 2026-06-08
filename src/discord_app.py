@@ -62,6 +62,10 @@ class NikaDiscordClient(discord.Client):
         self.store.bump_user_card(str(message.author.id), username=message.author.name, display_name=message.author.display_name)
         self.store.add_message(channel_id, guild_id, "user", str(message.author.id), message.author.display_name, planner_text, attachments=att_text)
 
+        # Mark read summary in meta to avoid reprocessing same history
+        if self.planner.should_summarize(channel_id):
+            asyncio.create_task(self.planner.summarize_channel(channel_id))
+
         # Lightweight memory refresh for user cards runs in the background.
         try:
             asyncio.create_task(self.planner.refresh_user_card(message, planner_text))
@@ -77,9 +81,6 @@ class NikaDiscordClient(discord.Client):
             self.settings.bot_aliases,
             self.settings.watch_channel_name,
         )
-        if self.planner.should_summarize(channel_id):
-            asyncio.create_task(self.planner.summarize_channel(channel_id))
-
         called = self.is_called(message)
         preview_action = self.planner.direct_parser.parse(message, planner_text)
         engage = engage or called or bool(preview_action)
