@@ -67,7 +67,19 @@ class MemoryStore:
         )
         """)
 
-
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -201,9 +213,14 @@ class MemoryStore:
         self.db.commit()
 
         # user_cards migrations
+        self._ensure_column("user_cards", "summary TEXT DEFAULT ''")
         self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
         self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "traits TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "relationship TEXT DEFAULT ''")
         self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "opinion TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "topics TEXT DEFAULT ''")
         self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
         self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
 
@@ -277,11 +294,22 @@ class MemoryStore:
         self.upsert_profile_fields(user_id, notes=new_notes)
 
     def adjust_affinity(self, user_id: str, delta: int) -> None:
+        # Update both profiles and user_cards
         self.cur.execute(
             """
             UPDATE profiles
             SET affinity = COALESCE(affinity, 0) + ?,
                 last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
+        self.cur.execute(
+            """
+            UPDATE user_cards
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
             WHERE user_id = ?
             """,
             (delta, user_id),
@@ -540,7 +568,7 @@ class MemoryStore:
     def get_recent_history_rows(self, channel_id: str, limit: int = 8):
         rows = self.cur.execute(
             """
-            SELECT role, speaker_id, speaker_name, content, attachments, id
+            SELECT role, speaker_id, speaker_name, content, attachments, id, created_at
             FROM history
             WHERE channel_id = ?
             ORDER BY id DESC
@@ -776,25 +804,19 @@ class MemoryStore:
         summary = strip_output_labels((row.get("summary") or "").strip())
         return sanitize_summary_text(summary) or ""
 
-    def record_read_state(
-        self,
-        channel_id: str,
-        *,
-        target_channel_id: str = "",
-        limit: int = 0,
-        anchor_message_id: str = "",
-        first_message_id: str = "",
-        last_message_id: str = "",
-    ) -> None:
-        self.update_channel_meta(
-            channel_id,
-            last_action_type="read_channel",
-            last_target_channel_id=target_channel_id or "",
-            last_read_limit=int(limit or 0),
-            last_read_anchor_message_id=anchor_message_id or "",
-            last_read_first_message_id=first_message_id or "",
-            last_read_last_message_id=last_message_id or "",
-        )
+    def record_read_state(self, channel_id: str, **kwargs) -> None:
+        updates = {"last_action_type": "read_channel"}
+        mapping = {
+            "target_channel_id": "last_target_channel_id",
+            "limit": "last_read_limit",
+            "anchor_message_id": "last_read_anchor_message_id",
+            "first_message_id": "last_read_first_message_id",
+            "last_message_id": "last_read_last_message_id",
+        }
+        for k, v in kwargs.items():
+            if k in mapping and v is not None and v != "":
+                updates[mapping[k]] = v
+        self.update_channel_meta(channel_id, **updates)
 
     def record_autonomy_state(
         self,
