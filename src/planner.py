@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
+import random
 import re
+import time
 from typing import Any, Dict, List
 
 import discord
@@ -129,17 +132,19 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        garbage = {
+            "мм", "ммм", "мммм", "ммммм", "мммммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и чё"
+        }
+        if not low or low in garbage or low.strip("?") in garbage:
             return True
 
-        # Prevent very short responses
         if len(low) < 2:
             return True
 
         if is_too_similar(candidate, user_text, threshold=0.80):
             return True
 
-        # Check against recent history to prevent repetition
         for row in (recent or []):
             if is_too_similar(candidate, row.get("content") or "", threshold=0.85):
                 return True
@@ -154,90 +159,29 @@ class AgentPlanner:
         return any(
             p in low
             for p in [
-                "а еще",
-                "а ещё",
-                "еще",
-                "ещё",
-                "дальше",
-                "продолжай",
-                "что еще",
-                "что ещё",
-                "и еще",
-                "и ещё",
-                "еще раз",
-                "ещё раз",
-                "а что дальше",
-                "что дальше",
-                "подробнее",
-                "короткую сводку",
-                "сводку",
-                "что обсуждали",
-                "обсуждали",
-                "что там писали",
-                "что писали",
-                "о чем говорили",
-                "о чём говорили",
-                "что происходило",
-                "что было",
-                "расскажи что там было",
-                "расскажи что там",
-                "continue",
-                "more",
-                "what else",
-                "before that",
-                "earlier",
-                "до этого",
-                "раньше",
+                "а еще", "а ещё", "еще", "ещё", "дальше", "продолжай", "что еще", "что ещё",
+                "и еще", "и ещё", "еще раз", "ещё раз", "а что дальше", "что дальше",
+                "подробнее", "короткую сводку", "сводку", "что обсуждали", "обсуждали",
+                "что там писали", "что писали", "о чем говорили", "о чём говорили",
+                "что происходило", "что было", "расскажи что там было", "расскажи что там",
+                "continue", "more", "what else", "before that", "earlier", "до этого", "раньше",
             ]
         )
 
     def _read_limit_from_text(self, low: str) -> int:
         deep_triggers = [
-            "подроб",
-            "полностью",
-            "полный",
-            "весь",
-            "вся",
-            "все сообщения",
-            "всё сообщение",
-            "вся переписка",
-            "всю переписку",
-            "полную сводку",
-            "развернуто",
-            "развёрнуто",
-            "детально",
-            "досконально",
-            "что обсуждали",
-            "что происходило",
-            "что там писали",
-            "что писали",
-            "сводка",
-            "а еще",
-            "что еще",
-            "подробнее",
-            "коротко",
+            "подроб", "полностью", "полный", "весь", "вся", "все сообщения", "всё сообщение",
+            "вся переписка", "всю переписку", "полную сводку", "развернуто", "развёрнуто",
+            "детально", "досконально", "что обсуждали", "что происходило", "что там писали",
+            "что писали", "сводка", "а еще", "что еще", "подробнее", "коротко",
         ]
         summary_triggers = [
-            "дай сводку",
-            "короткую сводку",
-            "сводку",
-            "что обсуждали",
-            "обсуждали",
-            "что там было",
-            "что там писали",
-            "что писали",
-            "о чем говорили",
-            "о чём говорили",
-            "расскажи",
-            "поясни",
-            "что происходило",
+            "дай сводку", "короткую сводку", "сводку", "что обсуждали", "обсуждали",
+            "что там было", "что там писали", "что писали", "о чем говорили", "о чём говорили",
+            "расскажи", "поясни", "что происходило",
         ]
         latest_triggers = [
-            "последнее",
-            "последнее сообщение",
-            "что последнее",
-            "last",
-            "latest",
+            "последнее", "последнее сообщение", "что последнее", "last", "latest",
         ]
         if any(p in low for p in deep_triggers):
             return 80
@@ -290,17 +234,8 @@ class AgentPlanner:
         explicit = any(
             p in (user_text or "").lower()
             for p in [
-                "меня зовут",
-                "зови меня",
-                "я работаю",
-                "я учусь",
-                "я играю",
-                "я люблю",
-                "мне нравится",
-                "я из",
-                "я живу",
-                "я занимаюсь",
-                "я увлекаюсь",
+                "меня зовут", "зови меня", "я работаю", "я учусь", "я играю", "я люблю",
+                "мне нравится", "я из", "я живу", "я занимаюсь", "я увлекаюсь",
             ]
         )
         should_refresh = explicit or seen < 3 or (seen % 8 == 0)
@@ -372,57 +307,34 @@ class AgentPlanner:
             "display_name": message.author.display_name,
             "messages_seen": seen,
         }
-        if summary:
-            updates["summary"] = summary
-        if interests:
-            updates["interests"] = interests
-        if communication_style:
-            updates["communication_style"] = communication_style
-        if traits:
-            updates["traits"] = traits
-        if relationship:
-            updates["relationship"] = relationship
-        if relationship_trend:
-            updates["relationship_trend"] = relationship_trend
-        if opinion:
-            updates["opinion"] = opinion
-        if topics:
-            updates["topics"] = topics
-        if activity_level:
-            updates["activity_level"] = activity_level
-        if behaviors:
-            updates["behaviors"] = behaviors
+        if summary: updates["summary"] = summary
+        if interests: updates["interests"] = interests
+        if communication_style: updates["communication_style"] = communication_style
+        if traits: updates["traits"] = traits
+        if relationship: updates["relationship"] = relationship
+        if relationship_trend: updates["relationship_trend"] = relationship_trend
+        if opinion: updates["opinion"] = opinion
+        if topics: updates["topics"] = topics
+        if activity_level: updates["activity_level"] = activity_level
+        if behaviors: updates["behaviors"] = behaviors
         if notes:
             existing_note = (self.store.get_user_card(uid) or {}).get("notes") or ""
             merged_notes = f"{existing_note}; {notes}".strip("; ").strip()
             updates["notes"] = merged_notes
-        if confidence:
-            # Keep a lightweight confidence marker in notes if the summary is still being formed.
-            if not notes:
-                updates["notes"] = f"confidence={confidence:.2f}"
 
         self.store.update_user_card(uid, **updates)
-        if summary:
-            self.store.append_profile_note(uid, f"card: {summary}")
-        if traits:
-            self.store.upsert_profile_fields(uid, traits=traits)
-        if relationship:
-            self.store.upsert_profile_fields(uid, relationship=relationship)
-        if notes:
-            self.store.append_profile_note(uid, notes)
+        if summary: self.store.append_profile_note(uid, f"card: {summary}")
+        if traits: self.store.upsert_profile_fields(uid, traits=traits)
+        if relationship: self.store.upsert_profile_fields(uid, relationship=relationship)
+        if notes: self.store.append_profile_note(uid, notes)
 
     def detect_emotion(self, text: str) -> str:
         low = (text or "").lower()
-        if any(w in low for w in NEGATIVE_WORDS):
-            return "angry"
-        if any(w in low for w in POSITIVE_WORDS):
-            return "happy"
-        if any(w in low for w in PLAYFUL_WORDS):
-            return "hype"
-        if any(w in low for w in ["бесит", "злюсь", "раздраж", "ненавиж", "тупо", "достал"]):
-            return "angry"
-        if any(w in low for w in ["рад", "супер", "кайф", "ура", "топ"]):
-            return "happy"
+        if any(w in low for w in NEGATIVE_WORDS): return "angry"
+        if any(w in low for w in POSITIVE_WORDS): return "happy"
+        if any(w in low for w in PLAYFUL_WORDS): return "hype"
+        if any(w in low for w in ["бесит", "злюсь", "раздраж", "ненавиж", "тупо", "достал"]): return "angry"
+        if any(w in low for w in ["рад", "супер", "кайф", "ура", "топ"]): return "happy"
         return "neutral"
 
     def update_mood(self, channel_id: str, user_text: str, author_id: str = ""):
@@ -445,19 +357,15 @@ class AgentPlanner:
     def update_affinity_from_message(self, author_id: str, user_text: str):
         low = user_text.lower()
         delta = 0
-        if any(w in low for w in POSITIVE_WORDS):
-            delta += 1
-        if any(w in low for w in NEGATIVE_WORDS):
-            delta -= 1
-        if "запомни" in low:
-            delta += 1
+        if any(w in low for w in POSITIVE_WORDS): delta += 1
+        if any(w in low for w in NEGATIVE_WORDS): delta -= 1
+        if "запомни" in low: delta += 1
         if delta:
             self.store.adjust_affinity(author_id, delta)
 
     def learn_feedback(self, message: discord.Message, user_text: str):
         low = (user_text or "").lower().strip()
-        if not low:
-            return
+        if not low: return
         uid = str(message.author.id)
         cid = str(message.channel.id)
         pos = any(w in low for w in ["молодец", "умница", "круто", "класс", "хорошо", "супер", "топ", "норм"])
@@ -467,12 +375,9 @@ class AgentPlanner:
             if rating:
                 self.store.add_feedback(uid, cid, "chat_feedback", rating, "tone", low, user_text)
                 self.store.adjust_affinity(uid, rating)
-        if "короче" in low or "кратко" in low:
-            self.store.set_user_pref(uid, "length", "short", weight=0.2)
-        if "подробно" in low or "развернуто" in low:
-            self.store.set_user_pref(uid, "length", "long", weight=0.2)
-        if "жёстче" in low or "жестче" in low or "дерзко" in low:
-            self.store.set_user_pref(uid, "tone", "spicy", weight=0.2)
+        if "короче" in low or "кратко" in low: self.store.set_user_pref(uid, "length", "short", weight=0.2)
+        if "подробно" in low or "развернуто" in low: self.store.set_user_pref(uid, "length", "long", weight=0.2)
+        if "жёстче" in low or "жестче" in low or "дерзко" in low: self.store.set_user_pref(uid, "tone", "spicy", weight=0.2)
 
     def maybe_learn_explicit_memory(self, author: discord.Member, user_text: str):
         low = user_text.lower().strip()
@@ -507,37 +412,21 @@ class AgentPlanner:
         mentions = []
         seen = set()
         for member in message.mentions:
-            if str(member.id) == author_id:
-                continue
-            if member.display_name.lower() in seen:
-                continue
+            if str(member.id) == author_id: continue
+            if member.display_name.lower() in seen: continue
             seen.add(member.display_name.lower())
             card = self.store.build_profile_card(subject_id=str(member.id), subject_name=member.display_name, max_facts=4)
-            if card:
-                mentions.append(card)
+            if card: mentions.append(card)
 
         for row in recent_rows:
-            if (row.get("role") or "").lower() != "user":
-                continue
+            if (row.get("role") or "").lower() != "user": continue
             sid = (row.get("speaker_id") or "").strip()
             sname = (row.get("speaker_name") or "").strip()
             key = sid or sname.lower()
-            if not key or key in seen:
-                continue
+            if not key or key in seen: continue
             seen.add(key)
             card = self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3)
-            if card:
-                mentions.append(card)
-
-        for name in self.store.build_known_names():
-            n = name.lower().strip()
-            if not n or n == author_name.lower() or n in seen:
-                continue
-            if n in user_text.lower():
-                seen.add(n)
-                card = self.store.build_profile_card(subject_name=name, max_facts=4)
-                if card:
-                    mentions.append(card)
+            if card: mentions.append(card)
 
         lines = [
             "КОНТЕКСТ ДЛЯ Nika:",
@@ -560,27 +449,21 @@ class AgentPlanner:
             lines.append("ПРЕДПОЧТЕНИЯ АВТОРА:")
             lines.extend([f"{p['key']}: {p['value']} ({float(p['weight'] or 0):+.2f})" for p in prefs])
 
-        if user_card:
-            lines += ["ПАМЯТЬ ОБ АВТОРЕ:", user_card]
-
+        if user_card: lines += ["ПАМЯТЬ ОБ АВТОРЕ:", user_card]
         if episodes:
             lines.append("ПОСЛЕДНИЕ СОБЫТИЯ:")
             lines.extend([f"- {e['summary']}" for e in episodes])
-
         if mentions:
             lines.append("ПАМЯТЬ ОБ УПОМИНУТЫХ:")
             lines.extend(mentions)
 
         summary = self.store.get_summary(cid)
-        if summary:
-            lines += ["СВОДКА КАНАЛА:", summary]
+        if summary: lines += ["СВОДКА КАНАЛА:", summary]
 
         att = attachment_summary(message.attachments)
-        if att:
-            lines += ["ВЛОЖЕНИЯ:", att]
+        if att: lines += ["ВЛОЖЕНИЯ:", att]
 
-        snap = "\n".join(lines).strip()
-        return snap[: self.settings.max_context_chars]
+        return "\n".join(lines).strip()[: self.settings.max_context_chars]
 
     def build_chat_messages(self, message: discord.Message, user_text: str):
         cid = str(message.channel.id)
@@ -597,31 +480,7 @@ class AgentPlanner:
             {"role": "system", "content": self.build_snapshot(message, user_text)},
         ]
         summary = self.store.get_summary(cid)
-        if summary:
-            msgs.append({"role": "system", "content": f"Сводка канала: {summary}"})
-        recent = self.store.get_recent_history(cid, 5 if is_short_text(user_text) else self.settings.max_recent_turns)
-        recent = self._trim_recent_for_current_user(recent, user_text)
-        msgs.extend(recent)
-        msgs.append({"role": "user", "content": self._prompt_user_text(message, user_text)})
-        return msgs
-
-    def build_action_messages(self, message: discord.Message, user_text: str):
-        cid = str(message.channel.id)
-        meta = self._meta(cid)
-        system = build_system_prompt(
-            meta.get("mood") or "calm",
-            float(meta.get("energy") or 0.5),
-            float(meta.get("sass") or 0.5),
-            capability_lines="- command parser mode",
-        )
-        msgs = [
-            {"role": "system", "content": system},
-            {"role": "system", "content": ACTION_SYSTEM_PROMPT},
-            {"role": "system", "content": self.build_snapshot(message, user_text)},
-        ]
-        summary = self.store.get_summary(cid)
-        if summary:
-            msgs.append({"role": "system", "content": f"Сводка канала: {summary}"})
+        if summary: msgs.append({"role": "system", "content": f"Сводка канала: {summary}"})
         recent = self.store.get_recent_history(cid, 5 if is_short_text(user_text) else self.settings.max_recent_turns)
         recent = self._trim_recent_for_current_user(recent, user_text)
         msgs.extend(recent)
@@ -631,12 +490,10 @@ class AgentPlanner:
     def is_duplicate_response(self, channel_id: str, text: str) -> bool:
         st = self._state(channel_id)
         norm = normalize_compare_text(text)
-        if norm and norm in st["recent"]:
-            return True
+        if norm and norm in st["recent"]: return True
         if norm:
             st["recent"].append(norm)
-            if len(st["recent"]) > 4:
-                st["recent"].pop(0)
+            if len(st["recent"]) > 4: st["recent"].pop(0)
         return False
 
     def anchor_hit(self, channel_id: str, text: str) -> bool:
@@ -645,9 +502,7 @@ class AgentPlanner:
         hits = [a for a in ["вирус", "шашлык", "коты", "красный мозг", "шарик", "пинг-понг", "косметик"] if a in low]
         if hits:
             st["anchors"].extend(hits)
-            counts = {}
-            for a in st["anchors"]:
-                counts[a] = counts.get(a, 0) + 1
+            counts = {a: st["anchors"].count(a) for a in set(st["anchors"])}
             return any(v >= 3 for v in counts.values())
         return False
 
@@ -685,6 +540,8 @@ class AgentPlanner:
 
         direct = self.direct_parser.parse(message, user_text)
         if direct:
+            if direct.get("action") == "read_channel":
+                direct["limit"] = self._read_limit_from_text(user_text.lower())
             return direct
 
         low = (user_text or "").lower().strip()
@@ -692,17 +549,12 @@ class AgentPlanner:
         last_action = (meta.get("last_action_type") or "").strip().lower()
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
-        last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
-            # If summary requested specifically and we have a fresh one
             if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
-                # But if they also say "more" or "earlier", we should probably read more
                 if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
                     return {"action": "reply", "text": last_read_summary}
-
-            # Anchor-based pagination
             return {
                 "action": "read_channel",
                 "channel": last_channel,
@@ -710,26 +562,20 @@ class AgentPlanner:
                 "before": last_read_anchor,
             }
 
-        # Bounded retries for duplicate/echo prevention
         for attempt in range(2):
             msgs = self.build_chat_messages(message, user_text)
             raw = await self.llm.chat(msgs, temperature=0.3 + (attempt * 0.1), max_tokens=220, frequency_penalty=0.5, presence_penalty=0.3)
-            if not raw:
-                continue
+            if not raw: continue
 
             parsed = None
             if raw.strip().startswith("{"):
-                try:
-                    parsed = json.loads(raw)
-                except Exception:
-                    parsed = None
+                try: parsed = json.loads(raw)
+                except Exception: pass
             if not parsed:
                 m = re.search(r"\{.*\}", raw, flags=re.S)
                 if m:
-                    try:
-                        parsed = json.loads(m.group(0))
-                    except Exception:
-                        parsed = None
+                    try: parsed = json.loads(m.group(0))
+                    except Exception: pass
 
             if not parsed:
                 cleaned = clean_response(raw)
@@ -738,7 +584,9 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
-            if action.get("action") == "reply":
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+            elif action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
                     continue
@@ -748,13 +596,9 @@ class AgentPlanner:
 
     async def compose_read_response(self, message: discord.Message, user_text: str, action: Dict[str, Any], observation: Dict[str, Any]) -> str:
         text = (observation.get("text") or "").strip()
-        if not text:
-            return "там пусто"
+        if not text: return "там пусто"
         channel_name = observation.get("channel_name") or (action.get("channel") or "канал")
         lines = [line.strip() for line in text.splitlines() if line.strip()]
-
-        if not lines:
-            return "там пусто"
 
         raw = await self.llm.chat(
             [
@@ -765,8 +609,7 @@ class AgentPlanner:
                         f"Запрос пользователя: {user_text}\n"
                         f"Канал: {channel_name}\n"
                         f"Наблюдение инструмента:\n{text}\n\n"
-                        "Сделай короткий живой ответ по-русски. "
-                        "Если это сводка — кратко опиши суть. Не пиши, что не можешь читать канал."
+                        "Сделай короткий живой ответ по-русски."
                     ),
                 },
             ],
@@ -777,42 +620,32 @@ class AgentPlanner:
         if cleaned and not self._looks_like_echo(cleaned, user_text, []):
             return cleaned
 
-        if len(lines) == 1:
-            return f"Последнее в {channel_name}: {lines[0]}"
-        if len(lines) <= 3:
-            return f"В {channel_name} обсуждали: " + "; ".join(lines)
+        if not lines: return "там пусто"
+        if len(lines) == 1: return f"Последнее в {channel_name}: {lines[0]}"
         return f"В {channel_name} обсуждали: " + "; ".join(lines[-3:])
 
     async def summarize_channel(self, channel_id: str, force: bool = False):
         meta = self.store.get_channel_meta(channel_id) or {}
-
-        import time
         now = time.time()
-
         last_summary_ts = self._parse_db_timestamp(meta.get("summary_timestamp"))
         last_summary_count = int(meta.get("last_summary_count") or 0)
         current_count = int(meta.get("message_count") or 0)
 
-        # Cache for 20 minutes unless significant activity (>10 new messages)
         if not force and last_summary_ts > 0:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        recent = self.store.get_recent_history(channel_id, 30)
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
-        cur = (meta.get("summary") or "").strip()
-        if not recent_text.strip():
-            return
+        if not recent_text.strip(): return
 
         raw = await self.llm.chat(
             [
                 {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
-                {"role": "user", "content": f"Текущая сводка:\n{cur or 'нет'}\n\nПоследний диалог:\n{recent_text}\n\nНовая короткая сводка:"},
+                {"role": "user", "content": f"Текущая сводка:\n{meta.get('summary') or 'нет'}\n\nПоследний диалог:\n{recent_text}\n\nНовая короткая сводка:"},
             ],
             temperature=0.2,
             max_tokens=250,
-            frequency_penalty=0.1,
-            presence_penalty=0.0,
         )
 
         summary = sanitize_summary_text(raw or "") or clean_response(raw or "")
@@ -820,7 +653,6 @@ class AgentPlanner:
             summary = self._fallback_summary_from_recent(recent)
 
         if summary and not self._is_bad_summary(summary):
-            import datetime
             self.store.update_channel_meta(
                 channel_id,
                 summary=summary[: self.settings.max_summary_chars],
@@ -833,17 +665,11 @@ class AgentPlanner:
         return (int(meta.get("message_count") or 0) - int(meta.get("last_summary_count") or 0)) >= self.settings.summary_trigger_messages
 
     def _parse_db_timestamp(self, ts_str: str) -> float:
-        if not ts_str:
-            return 0.0
-        import datetime
-        try:
-            return datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
+        if not ts_str: return 0.0
+        try: return datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
         except Exception:
-            try:
-                # Fallback for SQLite CURRENT_TIMESTAMP format "YYYY-MM-DD HH:MM:SS"
-                return datetime.datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
-            except Exception:
-                return 0.0
+            try: return datetime.datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+            except Exception: return 0.0
 
     def maybe_autonomy_prompt(self, message: discord.Message):
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
@@ -851,59 +677,36 @@ class AgentPlanner:
 
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
-
-        # Anti-spam cooldowns
-        import time
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
-        last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
-        last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
-
-        if now - last_autonomy_at < 120: # 2 min global
-            return None
+        if now - last_autonomy_at < 120: return None
+        if random.random() > 0.3: return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
-        if not recent_rows:
-            return None
+        if not recent_rows: return None
 
-        # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
-                ts = now
-            if now - ts > 600: # 10 min
-                break
+            if ts == 0.0 or now - ts > 600: break
             active_msgs.append(r)
 
-        if len(active_msgs) < 5:
-            return None
-
+        if len(active_msgs) < 5: return None
         participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
-        if len(participants_ids) < 2:
-            return None
+        if len(participants_ids) < 2: return None
 
-        # Build participants info
         participants = []
         seen = set()
         for r in active_msgs:
-            if (r.get("role") or "").lower() != "user":
-                continue
-            sid = (r.get("speaker_id") or "").strip()
-            sname = (r.get("speaker_name") or "").strip()
+            if (r.get("role") or "").lower() != "user": continue
+            sid, sname = (r.get("speaker_id") or "").strip(), (r.get("speaker_name") or "").strip()
             key = sid or sname.lower()
-            if not key or key in seen:
-                continue
+            if not key or key in seen: continue
             seen.add(key)
             participants.append(self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3))
 
-        recent_text = "\n".join(
-            f"{(r.get('speaker_name') or 'user')}: {(r.get('content') or '').strip()}"
-            for r in reversed(active_msgs[-10:])
-            if (r.get("content") or "").strip()
-        )
-
+        recent_text = "\n".join(f"{(r.get('speaker_name') or 'user')}: {(r.get('content') or '').strip()}" for r in reversed(active_msgs[-10:]))
         payload = [
             {"role": "system", "content": AUTONOMY_SYSTEM_PROMPT},
             {
@@ -911,40 +714,28 @@ class AgentPlanner:
                 "content": (
                     f"Последние сообщения канала:\n{recent_text}\n\n"
                     f"Участники:\n" + ("\n".join(f"- {p}" for p in participants) if participants else "- нет карточек") + "\n\n"
-                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s (min 1200s and 300s)\n"
-                    "Выбери действие. Если interjection или reply — они должны быть очень короткими."
+                    f"Cooldowns: interjection={int(now - self._parse_db_timestamp(meta.get('last_interjection_at')))}s, emoji={int(now - self._parse_db_timestamp(meta.get('last_emoji_at')))}s\n"
                 ),
             },
         ]
-        return payload, last_interjection_at, last_emoji_at
+        return payload, meta
 
     async def run_autonomy(self, message: discord.Message) -> Dict[str, Any]:
         res = self.maybe_autonomy_prompt(message)
-        if not res:
-            return {"action": "ignore"}
+        if not res: return {"action": "ignore"}
 
-        prompt, last_interjection_at, last_emoji_at = res
-        import time
+        prompt, meta = res
         now = time.time()
-
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
-                return {"action": "ignore"}
-        elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
-                return {"action": "ignore"}
-
-        if action in {"reply", "short_interject", "contextual_reply"}:
+            if now - self._parse_db_timestamp(meta.get("last_interjection_at")) < 1200: return {"action": "ignore"}
             text = (raw.get("text") or raw.get("message") or "").strip()
             if text and not self._looks_like_echo(text, "", self.store.get_recent_history(str(message.channel.id), 5)):
                 return {"action": "reply", "text": text}
-            return {"action": "ignore"}
-
-        if action == "react" and (raw.get("reaction") or "").strip():
-            return {"action": "react", "reaction": raw.get("reaction").strip()}
+        elif action == "react":
+            if now - self._parse_db_timestamp(meta.get("last_emoji_at")) < 300: return {"action": "ignore"}
+            if (raw.get("reaction") or "").strip(): return {"action": "react", "reaction": raw.get("reaction").strip()}
 
         return {"action": "ignore"}
