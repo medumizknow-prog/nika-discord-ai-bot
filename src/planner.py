@@ -129,11 +129,17 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        # Filler garbage and degenerative guards
+        garbage = {
+            "мм", "ммм", "мммм", "ммммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и чё", "и че"
+        }
+        if not low or low in garbage:
             return True
 
-        # Prevent very short responses
-        if len(low) < 2:
+        # Prevent very short responses unless it's an emoji-only response (which has its own logic)
+        if len(low) < 2 and not any(ord(c) > 127 for c in candidate):
             return True
 
         if is_too_similar(candidate, user_text, threshold=0.80):
@@ -191,53 +197,26 @@ class AgentPlanner:
             ]
         )
 
-    def _read_limit_from_text(self, low: str) -> int:
+    def _read_limit_from_text(self, text: str) -> int:
+        low = (text or "").lower()
         deep_triggers = [
-            "подроб",
-            "полностью",
-            "полный",
-            "весь",
-            "вся",
-            "все сообщения",
-            "всё сообщение",
-            "вся переписка",
-            "всю переписку",
-            "полную сводку",
-            "развернуто",
-            "развёрнуто",
-            "детально",
-            "досконально",
             "что обсуждали",
+            "что там было",
             "что происходило",
-            "что там писали",
-            "что писали",
-            "сводка",
-            "а еще",
-            "что еще",
             "подробнее",
-            "коротко",
+            "полностью",
+            "развернуто",
         ]
         summary_triggers = [
-            "дай сводку",
-            "короткую сводку",
-            "сводку",
-            "что обсуждали",
+            "сводка",
+            "коротко",
+            "а еще",
+            "что еще",
             "обсуждали",
-            "что там было",
-            "что там писали",
-            "что писали",
-            "о чем говорили",
-            "о чём говорили",
-            "расскажи",
-            "поясни",
-            "что происходило",
         ]
         latest_triggers = [
             "последнее",
-            "последнее сообщение",
-            "что последнее",
             "last",
-            "latest",
         ]
         if any(p in low for p in deep_triggers):
             return 80
@@ -863,6 +842,11 @@ class AgentPlanner:
         if now - last_autonomy_at < 120: # 2 min global
             return None
 
+        # Probabilistic decide: 30% chance to even consider it
+        import random
+        if random.random() > 0.3:
+            return None
+
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
             return None
@@ -883,6 +867,11 @@ class AgentPlanner:
         participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
         if len(participants_ids) < 2:
             return None
+
+        # Record attempt to avoid spamming the probability check too frequently
+        # Note: We only call record_autonomy_state if we actually pass the roll
+        # but to keep the 2min global cooldown working, we should record it.
+        self.store.record_autonomy_state(cid, count=int(meta.get("message_count") or 0))
 
         # Build participants info
         participants = []
