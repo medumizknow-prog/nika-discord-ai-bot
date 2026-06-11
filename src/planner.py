@@ -129,7 +129,11 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        filler = {
+            "мм", "ммм", "мммм", "ммммм", "мммммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и чё"
+        }
+        if not low or low in filler:
             return True
 
         # Prevent very short responses
@@ -216,6 +220,7 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "что там было",
         ]
         summary_triggers = [
             "дай сводку",
@@ -231,6 +236,7 @@ class AgentPlanner:
             "расскажи",
             "поясни",
             "что происходило",
+            "коротко",
         ]
         latest_triggers = [
             "последнее",
@@ -793,7 +799,7 @@ class AgentPlanner:
         last_summary_count = int(meta.get("last_summary_count") or 0)
         current_count = int(meta.get("message_count") or 0)
 
-        # Cache for 20 minutes unless significant activity (>10 new messages)
+        # Cache for 20 minutes (1200s) unless significant activity (>10 new messages)
         if not force and last_summary_ts > 0:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
@@ -854,14 +860,22 @@ class AgentPlanner:
 
         # Anti-spam cooldowns
         import time
+        import random
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
-        last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
-        last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
-
         if now - last_autonomy_at < 120: # 2 min global
             return None
+
+        # Probabilistic roll to reduce intrusion
+        if random.random() > 0.3:
+            # We still record that we checked to maintain the 2 min global timer?
+            # Actually, the user says "global autonomy cooldown: 2 min".
+            # Usually this means we don't act more often than every 2 mins.
+            return None
+
+        last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
+        last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
@@ -871,7 +885,7 @@ class AgentPlanner:
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
@@ -880,6 +894,7 @@ class AgentPlanner:
         if len(active_msgs) < 5:
             return None
 
+        # Filter out bots and self from participants count
         participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
         if len(participants_ids) < 2:
             return None

@@ -75,6 +75,13 @@ class DirectParser:
                 "что было",
                 "расскажи что там было",
                 "расскажи что там",
+                "continue",
+                "more",
+                "what else",
+                "before that",
+                "earlier",
+                "до этого",
+                "раньше",
             ]
         )
 
@@ -180,8 +187,8 @@ class DirectParser:
         ).strip()
         last_read_limit = int(self._meta_get(meta, "last_read_limit") or 0)
         last_read_anchor = (
-            self._meta_get(meta, "last_read_first_message_id")
-            or self._meta_get(meta, "last_read_last_message_id")
+            self._meta_get(meta, "last_read_anchor_message_id")
+            or self._meta_get(meta, "last_read_first_message_id")
         ).strip()
         last_reaction = self._meta_get(meta, "last_reaction").strip()
 
@@ -257,6 +264,13 @@ class DirectParser:
                 "ещё",
                 "дальше",
                 "подробнее",
+                "continue",
+                "more",
+                "what else",
+                "before that",
+                "earlier",
+                "до этого",
+                "раньше",
             ]
         )
         if read_requested:
