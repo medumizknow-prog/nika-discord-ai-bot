@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
+import random
 import re
+import time
 from typing import Any, Dict, List
 
 import discord
@@ -129,7 +132,11 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        garbage = {
+            "мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok",
+            "мда", "пон", "яснопонятно", "ясно", "понятно", "ага", "угу", "и чё", "и че"
+        }
+        if not low or low in garbage:
             return True
 
         # Prevent very short responses
@@ -215,6 +222,10 @@ class AgentPlanner:
             "а еще",
             "что еще",
             "подробнее",
+            "коротко",
+            "что там было",
+            "что там было?",
+            "сводка",
             "коротко",
         ]
         summary_triggers = [
@@ -693,7 +704,7 @@ class AgentPlanner:
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
         last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or meta.get("last_read_first_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
@@ -786,7 +797,6 @@ class AgentPlanner:
     async def summarize_channel(self, channel_id: str, force: bool = False):
         meta = self.store.get_channel_meta(channel_id) or {}
 
-        import time
         now = time.time()
 
         last_summary_ts = self._parse_db_timestamp(meta.get("summary_timestamp"))
@@ -853,7 +863,6 @@ class AgentPlanner:
         meta = self.store.get_channel_meta(cid) or {}
 
         # Anti-spam cooldowns
-        import time
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
@@ -861,6 +870,10 @@ class AgentPlanner:
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         if now - last_autonomy_at < 120: # 2 min global
+            return None
+
+        # 30% roll to decide whether to consider active conversations
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
