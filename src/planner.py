@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 from typing import Any, Dict, List
 
@@ -129,13 +130,20 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+
+        # Guard against degenerate/filler garbage
+        filler = {
+            "мм", "мммм", "мммммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и че"
+        }
+        if not low or low in filler:
             return True
 
-        # Prevent very short responses
+        # Prevent very short responses (less than 2 chars)
         if len(low) < 2:
             return True
 
+        # Too similar to what user just said
         if is_too_similar(candidate, user_text, threshold=0.80):
             return True
 
@@ -144,6 +152,7 @@ class AgentPlanner:
             if is_too_similar(candidate, row.get("content") or "", threshold=0.85):
                 return True
 
+        # Check against last assistant reply explicitly
         last_assistant = self._last_assistant_reply(recent)
         if last_assistant and is_too_similar(candidate, last_assistant, threshold=0.85):
             return True
@@ -693,7 +702,10 @@ class AgentPlanner:
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
         last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or meta.get("last_read_first_message_id") or "").strip()
+
+        # Keyword-based dynamic read window sizing
+        limit_override = self._read_limit_from_text(low)
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
@@ -706,7 +718,7 @@ class AgentPlanner:
             return {
                 "action": "read_channel",
                 "channel": last_channel,
-                "limit": self._read_limit_from_text(low),
+                "limit": limit_override,
                 "before": last_read_anchor,
             }
 
@@ -738,6 +750,11 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+
+            # Enforce dynamic window sizing even for LLM actions
+            if action.get("action") == "read_channel":
+                action["limit"] = limit_override
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -863,6 +880,10 @@ class AgentPlanner:
         if now - last_autonomy_at < 120: # 2 min global
             return None
 
+        # 30% probabilistic roll to decide whether to consider autonomy
+        if random.random() > 0.3:
+            return None
+
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
             return None
@@ -930,7 +951,7 @@ class AgentPlanner:
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Enforce hard cooldowns
         if action in {"short_interject", "contextual_reply", "reply"}:
             if now - last_interjection_at < 1200: # 20 min
                 return {"action": "ignore"}

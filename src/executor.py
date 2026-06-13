@@ -90,16 +90,27 @@ class ActionExecutor:
         for member in guild.members:
             if token in member.display_name.lower() or token in member.name.lower():
                 return member
-        rows = self.store.cur.execute(
-            "SELECT user_id FROM profiles WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(preferred_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?) LIMIT 10",
-            (f"%{token}%", f"%{token}%", f"%{token}%"),
-        ).fetchall()
+
+        # Extended search across profiles and user_cards
+        sql = """
+            SELECT user_id FROM (
+                SELECT user_id, display_name, preferred_name as alt_name, username FROM profiles
+                UNION
+                SELECT user_id, display_name, '' as alt_name, username FROM user_cards
+            )
+            WHERE LOWER(display_name) LIKE LOWER(?)
+               OR LOWER(alt_name) LIKE LOWER(?)
+               OR LOWER(username) LIKE LOWER(?)
+            LIMIT 10
+        """
+        rows = self.store.cur.execute(sql, (f"%{token}%", f"%{token}%", f"%{token}%")).fetchall()
         for row in rows:
             try:
-                member = guild.get_member(int(row["user_id"]))
+                uid = int(row["user_id"])
+                member = guild.get_member(uid)
                 if member:
                     return member
-                member = await guild.fetch_member(int(row["user_id"]))
+                member = await guild.fetch_member(uid)
                 if member:
                     return member
             except Exception:
@@ -159,8 +170,6 @@ class ActionExecutor:
             # Use a slightly larger scan window to avoid missing the tail around anchors.
             scan_limit = min(100, max(limit + 10, 20))
             items = []
-            first_message_id = ""
-            last_message_id = ""
             history_kwargs = {"limit": scan_limit, "oldest_first": False}
             if before_obj:
                 history_kwargs["before"] = before_obj
@@ -181,12 +190,15 @@ class ActionExecutor:
                     break
 
             if not items:
+                # Keep existing anchors if no new messages found to avoid breaking pagination
+                last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
                 self.store.record_read_state(
                     str(message.channel.id),
                     target_channel_id=str(channel.id),
                     limit=limit,
-                    first_message_id="",
-                    last_message_id="",
+                    anchor_message_id=last_meta.get("last_read_anchor_message_id") or "",
+                    first_message_id=last_meta.get("last_read_first_message_id") or "",
+                    last_message_id=last_meta.get("last_read_last_message_id") or "",
                 )
                 return {
                     "kind": "observation",
@@ -203,11 +215,12 @@ class ActionExecutor:
             first_message_id = items[0]["id"]
             last_message_id = items[-1]["id"]
 
+            # Anchor for pagination is the chronologically oldest message in the retrieved batch
             self.store.record_read_state(
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=first_message_id,
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )
