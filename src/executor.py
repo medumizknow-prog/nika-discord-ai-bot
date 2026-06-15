@@ -200,14 +200,18 @@ class ActionExecutor:
                 }
 
             items.reverse()
+            # items are now chronological: [oldest, ..., newest]
             first_message_id = items[0]["id"]
             last_message_id = items[-1]["id"]
+
+            # Anchor for reading "earlier" is the oldest message ID in the current set
+            anchor_id = first_message_id
 
             self.store.record_read_state(
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=anchor_id,
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )

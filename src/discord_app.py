@@ -85,31 +85,30 @@ class NikaDiscordClient(discord.Client):
         engage = engage or called or bool(preview_action)
 
         if not engage:
+            # Autonomous watcher logic
             auto = await self.planner.run_autonomy(message)
-            if auto.get("action") in {"react", "post_thought", "reply"}:
+            action_type = auto.get("action")
+            if action_type in {"react", "reply", "short_interject", "contextual_reply"}:
                 try:
-                    result = await self.executor.execute(message, auto)
+                    # Map autonomy actions to executor actions
+                    exec_action = auto.copy()
+                    if action_type in {"short_interject", "contextual_reply"}:
+                        exec_action["action"] = "reply"
 
-                    # Silent autonomy for react/post_thought, visible interjection for reply.
-                    if auto.get("action") == "reply" and result.get("kind") == "reply" and result.get("text"):
+                    result = await self.executor.execute(message, exec_action)
+
+                    if result.get("kind") == "reply" and result.get("text"):
                         reply_text = strip_output_labels(clean_response(result.get("text", "")) or result.get("text", "").strip())
                         if reply_text:
                             await self.executor.safe_reply(message, reply_text)
                             self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, reply_text)
 
-                    elif result.get("kind") == "status" and result.get("text") and auto.get("action") in {"react", "post_thought"}:
-                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
-
-                    elif result.get("kind") == "status" and result.get("text"):
-                        # Future non-silent autonomous actions may use this.
-                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
-
-                    # Mark cooldown after autonomous intervention.
+                    # Mark cooldown after successful autonomous intervention.
                     current_meta = self.store.get_channel_meta(channel_id) or {}
                     self.store.record_autonomy_state(
                         channel_id,
                         count=int(current_meta.get("message_count") or 0),
-                        interjection_type=auto.get("action") or "",
+                        interjection_type=action_type,
                     )
                 except Exception as e:
                     print(f"[AUTONOMY ERROR] {e}")
