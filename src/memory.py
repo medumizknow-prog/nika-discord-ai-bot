@@ -67,7 +67,19 @@ class MemoryStore:
         )
         """)
 
-
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -177,46 +189,32 @@ class MemoryStore:
         )
         """)
 
-        # migrations for older DBs
+        # Defensive migrations for channel_meta
         self._ensure_column("channel_meta", "summary_timestamp TEXT")
         self._ensure_column("channel_meta", "last_read_anchor_message_id TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "last_interjection_at TEXT")
         self._ensure_column("channel_meta", "last_emoji_at TEXT")
-
-        self.cur.execute("""
-        UPDATE channel_meta
-        SET last_autonomy_at = CURRENT_TIMESTAMP
-        WHERE last_autonomy_at IS NULL OR last_autonomy_at = ''
-        """)
-        self.cur.execute("""
-        UPDATE channel_meta
-        SET last_interjection_at = CURRENT_TIMESTAMP
-        WHERE last_interjection_at IS NULL OR last_interjection_at = ''
-        """)
-        self.cur.execute("""
-        UPDATE channel_meta
-        SET last_emoji_at = CURRENT_TIMESTAMP
-        WHERE last_emoji_at IS NULL OR last_emoji_at = ''
-        """)
-        self.db.commit()
-
-        # user_cards migrations
-        self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
-
-        # other channel_meta migrations
+        self._ensure_column("channel_meta", "last_autonomy_at TEXT")
         self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_reaction TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_read_summary TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_target_channel_id TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "last_read_limit INTEGER DEFAULT 0")
         self._ensure_column("channel_meta", "last_read_first_message_id TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "last_read_last_message_id TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_read_summary TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_autonomy_count INTEGER DEFAULT 0")
-        self._ensure_column("channel_meta", "last_autonomy_at TEXT")
-        self._ensure_column("channel_meta", "last_interjection_type TEXT DEFAULT ''")
+
+        # Defensive migrations for user_cards
+        self._ensure_column("user_cards", "summary TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "traits TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "relationship TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "opinion TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "topics TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "notes TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "affinity INTEGER DEFAULT 0")
 
         self.db.commit()
 
@@ -286,6 +284,15 @@ class MemoryStore:
             """,
             (delta, user_id),
         )
+        self.cur.execute(
+            """
+            UPDATE user_cards
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
         self.db.commit()
 
     def ensure_user_card(self, user_id: str, username: str = "", display_name: str = "") -> None:
@@ -340,22 +347,9 @@ class MemoryStore:
 
     def update_user_card(self, user_id: str, **fields: Any) -> None:
         allowed = {
-            "username",
-            "display_name",
-            "summary",
-            "interests",
-            "communication_style",
-            "traits",
-            "relationship",
-            "relationship_trend",
-            "opinion",
-            "topics",
-            "activity_level",
-            "behaviors",
-            "notes",
-            "affinity",
-            "messages_seen",
-            "last_seen",
+            "username", "display_name", "summary", "interests", "communication_style",
+            "traits", "relationship", "relationship_trend", "opinion", "topics",
+            "activity_level", "behaviors", "notes", "affinity", "messages_seen", "last_seen",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
@@ -389,126 +383,64 @@ class MemoryStore:
         if not key or not value:
             return
         existing = self.cur.execute(
-            """
-            SELECT id FROM facts
-            WHERE subject_id = ? AND subject_name = ? AND key = ? AND value = ?
-            """,
+            "SELECT id FROM facts WHERE subject_id = ? AND subject_name = ? AND key = ? AND value = ?",
             (subject_id, subject_name, key, value),
         ).fetchone()
         if existing:
             self.cur.execute(
-                """
-                UPDATE facts
-                SET confidence = ?,
-                    source = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
+                "UPDATE facts SET confidence = ?, source = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (confidence, source, existing["id"]),
             )
         else:
             self.cur.execute(
-                """
-                INSERT INTO facts (subject_id, subject_name, key, value, confidence, source)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
+                "INSERT INTO facts (subject_id, subject_name, key, value, confidence, source) VALUES (?, ?, ?, ?, ?, ?)",
                 (subject_id, subject_name, key, value, confidence, source),
             )
         self.db.commit()
 
-    def add_episode(
-        self,
-        channel_id: str,
-        guild_id: str,
-        user_id: str,
-        user_name: str,
-        summary: str,
-        episode_type: str = "message",
-        importance: float = 0.5,
-        emotion: str = "",
-    ) -> None:
+    def add_episode(self, channel_id: str, guild_id: str, user_id: str, user_name: str, summary: str, episode_type: str = "message", importance: float = 0.5, emotion: str = "") -> None:
         summary = (summary or "").strip()
         if not summary:
             return
         self.cur.execute(
-            """
-            INSERT INTO episodes (channel_id, guild_id, user_id, user_name, episode_type, summary, importance, emotion)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+            "INSERT INTO episodes (channel_id, guild_id, user_id, user_name, episode_type, summary, importance, emotion) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (channel_id or "", guild_id or "", user_id or "", user_name or "", episode_type or "message", summary, importance, emotion),
         )
         self.db.commit()
 
     def get_recent_episodes(self, channel_id: str = "", user_id: str = "", limit: int = 8):
         clauses = []
-        params: List[Any] = []
+        params = []
         if channel_id:
             clauses.append("channel_id = ?")
             params.append(channel_id)
         if user_id:
             clauses.append("user_id = ?")
             params.append(user_id)
-        if not clauses:
-            return []
+        if not clauses: return []
         where = " OR ".join(clauses)
-        return self.cur.execute(
-            f"""
-            SELECT * FROM episodes
-            WHERE {where}
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (*params, limit),
-        ).fetchall()
+        return self.cur.execute(f"SELECT * FROM episodes WHERE {where} ORDER BY id DESC LIMIT ?", (*params, limit)).fetchall()
 
     def get_facts(self, subject_id: str = "", subject_name: str = "", limit: int = 6):
-        subject_id = subject_id or ""
-        subject_name = subject_name or ""
-        if not subject_id and not subject_name:
-            return []
         clauses = []
-        params: List[Any] = []
+        params = []
         if subject_id:
             clauses.append("subject_id = ?")
             params.append(subject_id)
         if subject_name:
             clauses.append("LOWER(subject_name) = LOWER(?)")
             params.append(subject_name)
+        if not clauses: return []
         where = " OR ".join(clauses)
-        rows = self.cur.execute(
-            f"""
-            SELECT * FROM facts
-            WHERE {where}
-            ORDER BY confidence DESC, updated_at DESC, id DESC
-            LIMIT ?
-            """,
-            (*params, limit),
-        ).fetchall()
-        return rows
+        return self.cur.execute(f"SELECT * FROM facts WHERE {where} ORDER BY confidence DESC, updated_at DESC, id DESC LIMIT ?", (*params, limit)).fetchall()
 
     def get_user_entity_names(self) -> List[str]:
         names = set()
-
-        rows = self.cur.execute("SELECT display_name, preferred_name, username FROM profiles").fetchall()
-        for row in rows:
-            for v in (row["display_name"], row["preferred_name"], row["username"]):
-                if v:
-                    names.add(v.strip())
-
-        rows = self.cur.execute("SELECT display_name, username FROM user_cards").fetchall()
-        for row in rows:
-            for v in (row["display_name"], row["username"]):
-                if v:
-                    names.add(v.strip())
-
-        rows = self.cur.execute("SELECT DISTINCT subject_name FROM facts WHERE subject_name != ''").fetchall()
-        for row in rows:
-            names.add(row["subject_name"].strip())
-
-        rows = self.cur.execute("SELECT DISTINCT user_name FROM episodes WHERE user_name != ''").fetchall()
-        for row in rows:
-            names.add(row["user_name"].strip())
-
+        for tbl in ["profiles", "user_cards"]:
+            rows = self.cur.execute(f"SELECT display_name, username FROM {tbl}").fetchall()
+            for r in rows:
+                if r["display_name"]: names.add(r["display_name"].strip())
+                if r["username"]: names.add(r["username"].strip())
         return sorted(n for n in names if n)
 
     def add_message(self, channel_id: str, guild_id: str, role: str, speaker_id: str, speaker_name: str, content: str, attachments: str = "") -> None:
@@ -516,307 +448,109 @@ class MemoryStore:
         text = strip_output_labels((content or "").strip())
         if role == "assistant":
             cleaned = clean_response(text)
-            if cleaned:
-                text = cleaned
+            if cleaned: text = cleaned
         self.cur.execute(
-            """
-            INSERT INTO history (channel_id, guild_id, role, speaker_id, speaker_name, content, attachments)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
+            "INSERT INTO history (channel_id, guild_id, role, speaker_id, speaker_name, content, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (channel_id, guild_id, role, speaker_id or "", speaker_name or "", text or "", attachments or ""),
         )
         self.cur.execute(
-            """
-            INSERT INTO channel_meta (channel_id, message_count, updated_at)
-            VALUES (?, 1, CURRENT_TIMESTAMP)
-            ON CONFLICT(channel_id) DO UPDATE SET
-                message_count = COALESCE(message_count, 0) + 1,
-                updated_at = CURRENT_TIMESTAMP
-            """,
+            "INSERT INTO channel_meta (channel_id, message_count, updated_at) VALUES (?, 1, CURRENT_TIMESTAMP) ON CONFLICT(channel_id) DO UPDATE SET message_count = COALESCE(message_count, 0) + 1, updated_at = CURRENT_TIMESTAMP",
             (channel_id,),
         )
         self.db.commit()
 
     def get_recent_history_rows(self, channel_id: str, limit: int = 8):
-        rows = self.cur.execute(
-            """
-            SELECT role, speaker_id, speaker_name, content, attachments, id
-            FROM history
-            WHERE channel_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (channel_id, limit),
-        ).fetchall()[::-1]
+        rows = self.cur.execute("SELECT role, speaker_id, speaker_name, content, attachments, id, created_at FROM history WHERE channel_id = ? ORDER BY id DESC LIMIT ?", (channel_id, limit)).fetchall()[::-1]
         return [self._row_to_dict(r) for r in rows]
 
     def get_recent_user_history(self, user_id: str, channel_id: str = "", limit: int = 8):
-        if not user_id:
-            return []
-        sql = """
-            SELECT role, speaker_id, speaker_name, content, attachments, channel_id, id
-            FROM history
-            WHERE speaker_id = ?
-        """
-        params: List[Any] = [user_id]
+        sql = "SELECT role, speaker_id, speaker_name, content, attachments, channel_id, id FROM history WHERE speaker_id = ?"
+        params = [user_id]
         if channel_id:
             sql += " AND channel_id = ?"
             params.append(channel_id)
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(limit)
-        rows = self.cur.execute(sql, tuple(params)).fetchall()[::-1]
-        return [self._row_to_dict(r) for r in rows]
+        return [self._row_to_dict(r) for r in self.cur.execute(sql, tuple(params)).fetchall()[::-1]]
 
     def get_recent_history(self, channel_id: str, limit: int = 8):
         rows = self.get_recent_history_rows(channel_id, limit=limit)
         out = []
         for r in rows:
             content = (r["content"] or "").strip()
-            attachments = (r.get("attachments") or "").strip()
-            if attachments:
-                content = f"{content}\n[attachments]\n{attachments}" if content else f"[attachments]\n{attachments}"
+            if r.get("attachments"): content = f"{content}\n[attachments]\n{r['attachments']}" if content else f"[attachments]\n{r['attachments']}"
             role = (r.get("role") or "user").strip().lower()
             speaker = (r.get("speaker_name") or "").strip()
-            if role == "assistant":
-                out.append({"role": "assistant", "content": content})
-            elif role == "system":
-                out.append({"role": "system", "content": content})
-            else:
-                if speaker and content:
-                    out.append({"role": "user", "content": f"{speaker}: {content}"})
-                else:
-                    out.append({"role": "user", "content": content})
+            if role == "assistant": out.append({"role": "assistant", "content": content})
+            elif role == "system": out.append({"role": "system", "content": content})
+            else: out.append({"role": "user", "content": f"{speaker}: {content}" if speaker else content})
         return out
 
     def build_profile_card(self, subject_id: str = "", subject_name: str = "", max_facts: int = 4) -> str:
         profile = self.get_profile(subject_id) if subject_id else None
         user_card = self.get_user_card(subject_id) if subject_id else None
-
-        if profile is None and subject_name:
-            row = self.cur.execute(
-                """
-                SELECT * FROM profiles
-                WHERE LOWER(display_name) = LOWER(?)
-                   OR LOWER(preferred_name) = LOWER(?)
-                   OR LOWER(username) = LOWER(?)
-                LIMIT 1
-                """,
-                (subject_name, subject_name, subject_name),
-            ).fetchone()
-            if row:
-                profile = ProfileCard(
-                    user_id=row["user_id"],
-                    username=row["username"] or "",
-                    display_name=row["display_name"] or "",
-                    preferred_name=row["preferred_name"] or "",
-                    relationship=row["relationship"] or "",
-                    traits=row["traits"] or "",
-                    notes=row["notes"] or "",
-                    affinity=int(row["affinity"] or 0),
-                    last_seen=row["last_seen"] or "",
-                )
-
-        if user_card is None and subject_name:
+        if not profile and subject_name:
+            profile_row = self.cur.execute("SELECT * FROM profiles WHERE LOWER(display_name) = ? OR LOWER(username) = ? LIMIT 1", (subject_name.lower(), subject_name.lower())).fetchone()
+            if profile_row: profile = self.get_profile(profile_row["user_id"])
+        if not user_card and subject_name:
             user_card = self.find_user_card_by_name(subject_name)
 
         facts = self.get_facts(subject_id=subject_id, subject_name=subject_name, limit=max_facts)
-        prefs = self.get_user_prefs(subject_id, limit=5) if subject_id else []
-        episodes = self.get_recent_episodes(user_id=subject_id, limit=3) if subject_id else []
-
-        lines: List[str] = []
+        lines = []
         label = subject_name or (profile.display_name if profile else subject_id) or ""
         if profile:
             lines.append(f"Имя: {profile.display_name or profile.username or label}")
-            if profile.preferred_name:
-                lines.append(f"Как звать: {profile.preferred_name}")
-            if profile.relationship:
-                lines.append(f"Связь: {profile.relationship}")
+            if profile.preferred_name: lines.append(f"Как звать: {profile.preferred_name}")
             lines.append(f"Affinity: {profile.affinity}")
-            if profile.traits:
-                lines.append(f"Черты: {profile.traits}")
-            if profile.notes:
-                lines.append(f"Заметки: {profile.notes}")
-        elif label:
-            lines.append(f"Имя: {label}")
+            if profile.traits: lines.append(f"Черты: {profile.traits}")
+            if profile.notes: lines.append(f"Заметки: {profile.notes}")
+        elif label: lines.append(f"Имя: {label}")
 
         if user_card:
-            if user_card.get("summary"):
-                lines.append(f"Карточка: {user_card['summary']}")
-            if user_card.get("interests"):
-                lines.append(f"Интересы: {user_card['interests']}")
-            if user_card.get("communication_style"):
-                lines.append(f"Стиль общения: {user_card['communication_style']}")
-            if user_card.get("traits"):
-                lines.append(f"Карточка-черты: {user_card['traits']}")
-            if user_card.get("relationship"):
-                lines.append(f"Карточка-связь: {user_card['relationship']}")
-            if user_card.get("relationship_trend"):
-                lines.append(f"Тренд отношений: {user_card['relationship_trend']}")
-            if user_card.get("opinion"):
-                lines.append(f"Мнение Nika: {user_card['opinion']}")
-            if user_card.get("topics"):
-                lines.append(f"Темы: {user_card['topics']}")
-            if user_card.get("activity_level"):
-                lines.append(f"Активность: {user_card['activity_level']}")
-            if user_card.get("behaviors"):
-                lines.append(f"Поведение: {user_card['behaviors']}")
-            if user_card.get("notes"):
-                lines.append(f"Карточка-заметки: {user_card['notes']}")
-            if user_card.get("messages_seen") is not None:
-                lines.append(f"Сообщений: {int(user_card['messages_seen'] or 0)}")
+            for k in ["summary", "interests", "communication_style", "traits", "relationship", "relationship_trend", "opinion", "topics", "activity_level", "behaviors", "notes"]:
+                if user_card.get(k): lines.append(f"{k.capitalize()}: {user_card[k]}")
+            if user_card.get("messages_seen"): lines.append(f"Сообщений: {user_card['messages_seen']}")
 
-        for pref in prefs:
-            lines.append(f"Предпочтение: {pref['key']}={pref['value']} ({float(pref['weight'] or 0):+.2f})")
-        for fact in facts:
-            lines.append(f"{fact['key']}: {fact['value']}")
-        for ep in episodes:
-            lines.append(f"Событие: {ep['summary']}")
+        for fact in facts: lines.append(f"{fact['key']}: {fact['value']}")
         return "\n".join(lines).strip()
-
-    def build_known_names(self) -> List[str]:
-        return self.get_user_entity_names()
-
-    def set_user_pref(self, user_id: str, key: str, value: str, weight: float = 0.1, source: str = "feedback"):
-        key = (key or "").strip()
-        value = (value or "").strip()
-        if not key or not value:
-            return
-        row = self.cur.execute(
-            "SELECT id, weight FROM prefs WHERE user_id = ? AND key = ? AND value = ?",
-            (user_id, key, value),
-        ).fetchone()
-        if row:
-            self.cur.execute(
-                "UPDATE prefs SET weight = ?, source = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (float(row["weight"] or 0.0) + weight, source, row["id"]),
-            )
-        else:
-            self.cur.execute(
-                "INSERT INTO prefs (user_id, key, value, weight, source) VALUES (?, ?, ?, ?, ?)",
-                (user_id, key, value, weight, source),
-            )
-        self.db.commit()
-
-    def get_user_prefs(self, user_id: str, limit: int = 8):
-        return self.cur.execute(
-            "SELECT * FROM prefs WHERE user_id = ? ORDER BY weight DESC, updated_at DESC, id DESC LIMIT ?",
-            (user_id, limit),
-        ).fetchall()
-
-    def add_feedback(self, user_id: str, channel_id: str, action: str, rating: int, aspect: str, note: str, source_text: str):
-        self.cur.execute(
-            "INSERT INTO feedback (user_id, channel_id, action, rating, aspect, note, source_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, channel_id, action, rating, aspect, note, source_text),
-        )
-        self.db.commit()
-
-    def get_feedback_stats(self, user_id: str, limit: int = 30) -> Dict[str, float]:
-        rows = self.cur.execute(
-            "SELECT rating FROM feedback WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-            (user_id, limit),
-        ).fetchall()
-        if not rows:
-            return {"avg": 0.0, "count": 0}
-        vals = [int(r["rating"] or 0) for r in rows]
-        return {"avg": sum(vals) / max(1, len(vals)), "count": len(vals)}
 
     def get_channel_meta(self, channel_id: str):
         row = self.cur.execute("SELECT * FROM channel_meta WHERE channel_id = ?", (channel_id,)).fetchone()
-        if row:
-            return self._row_to_dict(row)
+        if row: return self._row_to_dict(row)
         self.cur.execute("INSERT INTO channel_meta (channel_id) VALUES (?) ON CONFLICT(channel_id) DO NOTHING", (channel_id,))
         self.db.commit()
-        row = self.cur.execute("SELECT * FROM channel_meta WHERE channel_id = ?", (channel_id,)).fetchone()
-        return self._row_to_dict(row)
+        return self._row_to_dict(self.cur.execute("SELECT * FROM channel_meta WHERE channel_id = ?", (channel_id,)).fetchone())
 
     def update_channel_meta(self, channel_id: str, **fields: Any) -> None:
         allowed = {
-            "summary",
-            "summary_timestamp",
-            "message_count",
-            "last_summary_count",
-            "mood",
-            "energy",
-            "sass",
-            "last_target_channel_id",
-            "last_target_user_id",
-            "last_action_type",
-            "last_reaction",
-            "last_bot_post_count",
-            "last_read_limit",
-            "last_read_anchor_message_id",
-            "last_read_first_message_id",
-            "last_read_last_message_id",
-            "last_read_summary",
-            "last_autonomy_count",
-            "last_autonomy_at",
-            "last_interjection_at",
-            "last_emoji_at",
-            "last_interjection_type",
-            "updated_at",
+            "summary", "summary_timestamp", "message_count", "last_summary_count", "mood", "energy", "sass",
+            "last_target_channel_id", "last_target_user_id", "last_action_type", "last_reaction", "last_bot_post_count",
+            "last_read_limit", "last_read_anchor_message_id", "last_read_first_message_id", "last_read_last_message_id",
+            "last_read_summary", "last_autonomy_count", "last_autonomy_at", "last_interjection_at", "last_emoji_at",
+            "last_interjection_type", "updated_at",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
-        if not updates:
-            return
+        if not updates: return
         sets = ", ".join([f"{k} = ?" for k in updates.keys()])
-        values = list(updates.values())
-        values.append(channel_id)
-        self.cur.execute(f"UPDATE channel_meta SET {sets}, updated_at = CURRENT_TIMESTAMP WHERE channel_id = ?", values)
+        self.cur.execute(f"UPDATE channel_meta SET {sets}, updated_at = CURRENT_TIMESTAMP WHERE channel_id = ?", (*updates.values(), channel_id))
         self.db.commit()
-
-    def set_last_target(self, channel_id: str, target_channel_id: str = "", target_user_id: str = ""):
-        self.update_channel_meta(channel_id, last_target_channel_id=target_channel_id or "", last_target_user_id=target_user_id or "")
-
-    def set_summary(self, channel_id: str, summary: str):
-        cleaned = sanitize_summary_text(summary or "")
-        self.update_channel_meta(channel_id, summary=cleaned)
 
     def get_summary(self, channel_id: str) -> str:
         row = self.get_channel_meta(channel_id) or {}
-        summary = strip_output_labels((row.get("summary") or "").strip())
-        return sanitize_summary_text(summary) or ""
+        return sanitize_summary_text(row.get("summary") or "")
 
-    def record_read_state(
-        self,
-        channel_id: str,
-        *,
-        target_channel_id: str = "",
-        limit: int = 0,
-        anchor_message_id: str = "",
-        first_message_id: str = "",
-        last_message_id: str = "",
-    ) -> None:
+    def record_read_state(self, channel_id: str, *, target_channel_id: str = "", limit: int = 0, anchor_message_id: str = "", first_message_id: str = "", last_message_id: str = "") -> None:
         self.update_channel_meta(
-            channel_id,
-            last_action_type="read_channel",
-            last_target_channel_id=target_channel_id or "",
-            last_read_limit=int(limit or 0),
-            last_read_anchor_message_id=anchor_message_id or "",
-            last_read_first_message_id=first_message_id or "",
-            last_read_last_message_id=last_message_id or "",
+            channel_id, last_action_type="read_channel", last_target_channel_id=target_channel_id or "",
+            last_read_limit=int(limit or 0), last_read_anchor_message_id=anchor_message_id or "",
+            last_read_first_message_id=first_message_id or "", last_read_last_message_id=last_message_id or ""
         )
 
-    def record_autonomy_state(
-        self,
-        channel_id: str,
-        *,
-        action_type: str = "",
-        count: int = 0,
-        interjection_type: str = "",
-    ) -> None:
+    def record_autonomy_state(self, channel_id: str, *, action_type: str = "", count: int = 0, interjection_type: str = "") -> None:
         import datetime
-        now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-        updates = {
-            "last_autonomy_count": int(count or 0),
-            "last_autonomy_at": now_ts,
-            "last_interjection_type": interjection_type or "",
-        }
-        if action_type:
-            updates["last_action_type"] = action_type
-        if interjection_type in {"reply", "short_interject", "contextual_reply"}:
-            updates["last_interjection_at"] = now_ts
-        elif interjection_type == "react":
-            updates["last_emoji_at"] = now_ts
-
-        self.update_channel_meta(channel_id, **updates)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        upd = {"last_autonomy_count": int(count or 0), "last_autonomy_at": now, "last_interjection_type": interjection_type or ""}
+        if action_type: upd["last_action_type"] = action_type
+        if interjection_type in {"reply", "short_interject", "contextual_reply"}: upd["last_interjection_at"] = now
+        elif interjection_type == "react": upd["last_emoji_at"] = now
+        self.update_channel_meta(channel_id, **upd)
