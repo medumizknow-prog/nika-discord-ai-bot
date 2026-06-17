@@ -90,9 +90,16 @@ class ActionExecutor:
         for member in guild.members:
             if token in member.display_name.lower() or token in member.name.lower():
                 return member
+
+        # Search across profiles and user_cards
         rows = self.store.cur.execute(
-            "SELECT user_id FROM profiles WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(preferred_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?) LIMIT 10",
-            (f"%{token}%", f"%{token}%", f"%{token}%"),
+            """
+            SELECT user_id FROM profiles WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(preferred_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?)
+            UNION
+            SELECT user_id FROM user_cards WHERE LOWER(display_name) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?)
+            LIMIT 10
+            """,
+            (f"%{token}%", f"%{token}%", f"%{token}%", f"%{token}%", f"%{token}%"),
         ).fetchall()
         for row in rows:
             try:
@@ -141,9 +148,14 @@ class ActionExecutor:
 
             channel_token = (action.get("channel") or "").strip()
             channel = self._resolve_channel(message.guild, channel_token) if channel_token else None
-            if not channel and self.store.get_channel_meta(str(message.channel.id)):
+            if not channel:
                 last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
-                channel = self._resolve_channel(message.guild, (last_meta.get("last_target_channel_id") or "").strip())
+                channel_id = (last_meta.get("last_target_channel_id") or "").strip()
+                if channel_id:
+                    channel = self._resolve_channel(message.guild, channel_id)
+
+            if not channel:
+                channel = message.channel if isinstance(message.channel, discord.TextChannel) else None
 
             if not channel:
                 return {"kind": "error", "text": "Канал не найден."}
@@ -156,11 +168,8 @@ class ActionExecutor:
             before = (action.get("before") or "").strip()
             before_obj = discord.Object(id=int(before)) if before.isdigit() else None
 
-            # Use a slightly larger scan window to avoid missing the tail around anchors.
             scan_limit = min(100, max(limit + 10, 20))
             items = []
-            first_message_id = ""
-            last_message_id = ""
             history_kwargs = {"limit": scan_limit, "oldest_first": False}
             if before_obj:
                 history_kwargs["before"] = before_obj
@@ -181,13 +190,7 @@ class ActionExecutor:
                     break
 
             if not items:
-                self.store.record_read_state(
-                    str(message.channel.id),
-                    target_channel_id=str(channel.id),
-                    limit=limit,
-                    first_message_id="",
-                    last_message_id="",
-                )
+                # Preserve anchors if we found nothing new
                 return {
                     "kind": "observation",
                     "channel_id": str(channel.id),
@@ -207,7 +210,7 @@ class ActionExecutor:
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=first_message_id, # Oldest becomes anchor for "earlier"
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )
@@ -298,14 +301,10 @@ class ActionExecutor:
                 return {"kind": "error", "text": "Реакция не указана."}
             aliases = {
                 "clown": "🤡",
-                "clown emoji": "🤡",
-                "clown face": "🤡",
-                "emoji clown": "🤡",
                 "fire": "🔥",
                 "skull": "💀",
                 "heart": "❤️",
                 "thumbsup": "👍",
-                "thumbs up": "👍",
             }
             reaction = aliases.get(reaction.lower(), reaction)
             target_message = message
@@ -313,8 +312,6 @@ class ActionExecutor:
             search_channel = None
             if channel_token and message.guild:
                 search_channel = self._resolve_channel(message.guild, channel_token)
-                if not search_channel:
-                    return {"kind": "error", "text": "Канал не найден."}
             elif message.guild and isinstance(message.channel, discord.TextChannel):
                 search_channel = message.channel
 
