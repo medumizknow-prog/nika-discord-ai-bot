@@ -42,17 +42,28 @@ class MemoryStore:
 
     def _ensure_column(self, table: str, column_def: str) -> None:
         col_name = column_def.split()[0]
-
         rows = self.cur.execute(f"PRAGMA table_info({table})").fetchall()
         cols = {r["name"] for r in rows}
-
         if col_name in cols:
             return
-
         self.cur.execute(f"ALTER TABLE {table} ADD COLUMN {column_def}")
         self.db.commit()
 
     def _setup_schema(self):
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,8 +77,6 @@ class MemoryStore:
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
         """)
-
-
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -177,39 +186,17 @@ class MemoryStore:
         )
         """)
 
-        # migrations for older DBs
+        # Idempotent migrations
+        self._ensure_column("profiles", "preferred_name TEXT DEFAULT ''")
+        self._ensure_column("profiles", "relationship TEXT DEFAULT ''")
+        self._ensure_column("profiles", "traits TEXT DEFAULT ''")
+        self._ensure_column("profiles", "notes TEXT DEFAULT ''")
+        self._ensure_column("profiles", "affinity INTEGER DEFAULT 0")
+
         self._ensure_column("channel_meta", "summary_timestamp TEXT")
         self._ensure_column("channel_meta", "last_read_anchor_message_id TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "last_interjection_at TEXT")
         self._ensure_column("channel_meta", "last_emoji_at TEXT")
-
-        self.cur.execute("""
-        UPDATE channel_meta
-        SET last_autonomy_at = CURRENT_TIMESTAMP
-        WHERE last_autonomy_at IS NULL OR last_autonomy_at = ''
-        """)
-        self.cur.execute("""
-        UPDATE channel_meta
-        SET last_interjection_at = CURRENT_TIMESTAMP
-        WHERE last_interjection_at IS NULL OR last_interjection_at = ''
-        """)
-        self.cur.execute("""
-        UPDATE channel_meta
-        SET last_emoji_at = CURRENT_TIMESTAMP
-        WHERE last_emoji_at IS NULL OR last_emoji_at = ''
-        """)
-        self.db.commit()
-
-        # user_cards migrations
-        self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
-        self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
-
-        # other channel_meta migrations
-        self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_reaction TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "last_read_limit INTEGER DEFAULT 0")
         self._ensure_column("channel_meta", "last_read_first_message_id TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "last_read_last_message_id TEXT DEFAULT ''")
@@ -217,6 +204,13 @@ class MemoryStore:
         self._ensure_column("channel_meta", "last_autonomy_count INTEGER DEFAULT 0")
         self._ensure_column("channel_meta", "last_autonomy_at TEXT")
         self._ensure_column("channel_meta", "last_interjection_type TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
+
+        self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
 
         self.db.commit()
 
@@ -277,11 +271,22 @@ class MemoryStore:
         self.upsert_profile_fields(user_id, notes=new_notes)
 
     def adjust_affinity(self, user_id: str, delta: int) -> None:
+        # Update both profiles and user_cards
         self.cur.execute(
             """
             UPDATE profiles
             SET affinity = COALESCE(affinity, 0) + ?,
                 last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
+        self.cur.execute(
+            """
+            UPDATE user_cards
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
             WHERE user_id = ?
             """,
             (delta, user_id),
@@ -488,27 +493,22 @@ class MemoryStore:
 
     def get_user_entity_names(self) -> List[str]:
         names = set()
-
         rows = self.cur.execute("SELECT display_name, preferred_name, username FROM profiles").fetchall()
         for row in rows:
             for v in (row["display_name"], row["preferred_name"], row["username"]):
                 if v:
                     names.add(v.strip())
-
         rows = self.cur.execute("SELECT display_name, username FROM user_cards").fetchall()
         for row in rows:
             for v in (row["display_name"], row["username"]):
                 if v:
                     names.add(v.strip())
-
         rows = self.cur.execute("SELECT DISTINCT subject_name FROM facts WHERE subject_name != ''").fetchall()
         for row in rows:
             names.add(row["subject_name"].strip())
-
         rows = self.cur.execute("SELECT DISTINCT user_name FROM episodes WHERE user_name != ''").fetchall()
         for row in rows:
             names.add(row["user_name"].strip())
-
         return sorted(n for n in names if n)
 
     def add_message(self, channel_id: str, guild_id: str, role: str, speaker_id: str, speaker_name: str, content: str, attachments: str = "") -> None:
@@ -540,7 +540,7 @@ class MemoryStore:
     def get_recent_history_rows(self, channel_id: str, limit: int = 8):
         rows = self.cur.execute(
             """
-            SELECT role, speaker_id, speaker_name, content, attachments, id
+            SELECT role, speaker_id, speaker_name, content, attachments, created_at, id
             FROM history
             WHERE channel_id = ?
             ORDER BY id DESC
@@ -806,7 +806,6 @@ class MemoryStore:
     ) -> None:
         import datetime
         now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
         updates = {
             "last_autonomy_count": int(count or 0),
             "last_autonomy_at": now_ts,
@@ -818,5 +817,4 @@ class MemoryStore:
             updates["last_interjection_at"] = now_ts
         elif interjection_type == "react":
             updates["last_emoji_at"] = now_ts
-
         self.update_channel_meta(channel_id, **updates)

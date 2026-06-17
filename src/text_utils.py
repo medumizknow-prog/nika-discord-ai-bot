@@ -6,7 +6,10 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    # Replace 'ё' with 'е' for better comparison
+    text = text.replace("ё", "е")
+    # Remove non-alphanumeric but keep Cyrillic and Latin
+    text = re.sub(r"[^\w\sа-я]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -117,7 +120,7 @@ def sanitize_summary_text(text: str) -> str:
     lines = []
     for line in text.splitlines():
         line = line.strip()
-        if len(line) < 2:
+        if len(line) >= 2:
             lines.append(line)
 
     return "\n".join(lines).strip()
@@ -132,7 +135,6 @@ def extract_json_object(text: str) -> dict:
         return {}
 
     import json
-
     try:
         return json.loads(match.group(0))
     except Exception:

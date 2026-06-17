@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-
 import discord
 
 from .perception import analyze_trigger, attachment_snapshot
@@ -57,16 +56,8 @@ class NikaDiscordClient(discord.Client):
         planner_text = cleaned or raw_text
         att_text = attachment_summary(message.attachments)
 
-        self.store.ensure_profile(str(message.author.id), username=message.author.name, display_name=message.author.display_name)
-        self.store.ensure_user_card(str(message.author.id), username=message.author.name, display_name=message.author.display_name)
         self.store.bump_user_card(str(message.author.id), username=message.author.name, display_name=message.author.display_name)
         self.store.add_message(channel_id, guild_id, "user", str(message.author.id), message.author.display_name, planner_text, attachments=att_text)
-
-        # Lightweight memory refresh for user cards runs in the background.
-        try:
-            asyncio.create_task(self.planner.refresh_user_card(message, planner_text))
-        except Exception:
-            pass
 
         self.planner.learn_feedback(message, planner_text)
 
@@ -77,8 +68,6 @@ class NikaDiscordClient(discord.Client):
             self.settings.bot_aliases,
             self.settings.watch_channel_name,
         )
-        if self.planner.should_summarize(channel_id):
-            asyncio.create_task(self.planner.summarize_channel(channel_id))
 
         called = self.is_called(message)
         preview_action = self.planner.direct_parser.parse(message, planner_text)
@@ -86,30 +75,25 @@ class NikaDiscordClient(discord.Client):
 
         if not engage:
             auto = await self.planner.run_autonomy(message)
-            if auto.get("action") in {"react", "post_thought", "reply"}:
+            if auto.get("action") in {"react", "short_interject", "contextual_reply", "reply"}:
                 try:
-                    result = await self.executor.execute(message, auto)
+                    exec_action = dict(auto)
+                    if exec_action.get("action") in {"short_interject", "contextual_reply"}:
+                        exec_action["action"] = "reply"
 
-                    # Silent autonomy for react/post_thought, visible interjection for reply.
-                    if auto.get("action") == "reply" and result.get("kind") == "reply" and result.get("text"):
-                        reply_text = strip_output_labels(clean_response(result.get("text", "")) or result.get("text", "").strip())
+                    result = await self.executor.execute(message, exec_action)
+
+                    if result.get("kind") == "reply" and result.get("text"):
+                        reply_text = clean_response(result.get("text"))
                         if reply_text:
                             await self.executor.safe_reply(message, reply_text)
                             self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, reply_text)
 
-                    elif result.get("kind") == "status" and result.get("text") and auto.get("action") in {"react", "post_thought"}:
-                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
-
-                    elif result.get("kind") == "status" and result.get("text"):
-                        # Future non-silent autonomous actions may use this.
-                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
-
-                    # Mark cooldown after autonomous intervention.
-                    current_meta = self.store.get_channel_meta(channel_id) or {}
+                    meta = self.store.get_channel_meta(channel_id)
                     self.store.record_autonomy_state(
                         channel_id,
-                        count=int(current_meta.get("message_count") or 0),
-                        interjection_type=auto.get("action") or "",
+                        count=int(meta.get("message_count") or 0),
+                        interjection_type=auto.get("action")
                     )
                 except Exception as e:
                     print(f"[AUTONOMY ERROR] {e}")
@@ -120,54 +104,29 @@ class NikaDiscordClient(discord.Client):
                 action = preview_action or await self.planner.decide(message, planner_text)
                 result = await self.executor.execute(message, action)
             except Exception as e:
-                await self.executor.safe_reply(message, f"AI error: {e}")
+                await self.executor.safe_reply(message, f"ошибка: {e}")
                 return
 
         kind = result.get("kind")
 
         if kind == "reply":
-            reply_text = strip_output_labels(clean_response(result.get("text", "")) or result.get("text", "").strip())
-            if reply_text and normalize_compare_text(reply_text) == normalize_compare_text(planner_text):
-                reply_text = "Поняла."
+            reply_text = clean_response(result.get("text"))
             if reply_text:
                 await self.executor.safe_reply(message, reply_text)
                 self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, reply_text)
 
         elif kind == "observation":
-            composed_raw = await self.planner.compose_read_response(message, planner_text, action, result)
-            composed = strip_output_labels(clean_response(composed_raw) or composed_raw)
-            await self.executor.safe_reply(message, composed)
-            self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, composed)
-
-            # Cache the summary for follow-ups and future snapshot context.
-            self.store.update_channel_meta(
-                channel_id,
-                last_read_summary=composed,
-                last_action_type="read_channel",
-                last_target_channel_id=str(result.get("channel_id") or ""),
-                last_read_limit=int(result.get("limit") or 0),
-                last_read_first_message_id=str(result.get("first_message_id") or ""),
-                last_read_last_message_id=str(result.get("last_message_id") or ""),
-            )
+            composed = await self.planner.compose_read_response(message, planner_text, action, result)
+            if composed:
+                await self.executor.safe_reply(message, composed)
+                self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, composed)
+                self.store.update_channel_meta(channel_id, last_read_summary=composed)
 
         elif kind == "status":
-            status_text = strip_output_labels(clean_response(result.get("text", "")) or result.get("text", "").strip())
+            status_text = clean_response(result.get("text"))
             if status_text:
                 await self.executor.safe_reply(message, status_text)
                 self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, status_text)
-            if result.get("channel_id") and result.get("sent_text") and message.guild:
-                self.store.add_message(
-                    str(result["channel_id"]),
-                    guild_id,
-                    "assistant",
-                    str(self.user.id) if self.user else "",
-                    self.settings.bot_name,
-                    strip_output_labels(clean_response(result["sent_text"]) or result["sent_text"]),
-                )
 
-        elif kind == "error":
-            await self.executor.safe_reply(message, strip_output_labels(clean_response(result.get("text", "ошибка")) or result.get("text", "ошибка").strip()))
-
-        # Keep the channel summary fresh.
         if self.planner.should_summarize(channel_id):
             asyncio.create_task(self.planner.summarize_channel(channel_id))
