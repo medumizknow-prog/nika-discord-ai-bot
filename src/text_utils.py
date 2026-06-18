@@ -6,12 +6,16 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    # Replace 'ё' with 'е' for better matching
+    text = text.replace("ё", "е")
+    # Remove non-alphanumeric characters but keep Cyrillic and Latin
+    text = re.sub(r"[^\w\sа-яa-z]", "", text, flags=re.IGNORECASE)
+    # Collapse multiple whitespaces
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
 
-def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
+def is_too_similar(a: str, b: str, threshold: float = 0.8) -> bool:
     na = normalize_compare_text(a)
     nb = normalize_compare_text(b)
 
@@ -21,12 +25,14 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
     if na == nb:
         return True
 
+    # Character-level overlap check for minor variations
     if na in nb or nb in na:
         shorter = min(len(na), len(nb))
         longer = max(len(na), len(nb))
         if longer > 0 and (shorter / longer) >= threshold:
             return True
 
+    # Word-set Jaccard similarity
     words_a = set(na.split())
     words_b = set(nb.split())
 
@@ -117,7 +123,7 @@ def sanitize_summary_text(text: str) -> str:
     lines = []
     for line in text.splitlines():
         line = line.strip()
-        if len(line) < 2:
+        if len(line) >= 2:
             lines.append(line)
 
     return "\n".join(lines).strip()

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
+import random
 import re
+import time
 from typing import Any, Dict, List
 
 import discord
@@ -129,14 +132,19 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        # Filler garbage guard
+        filler = {
+            "мм", "ммммммммм", "ммммммммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон",
+            "понятно", "ага", "угу", "и че"
+        }
+        if not low or low in filler:
             return True
 
-        # Prevent very short responses
         if len(low) < 2:
             return True
 
-        if is_too_similar(candidate, user_text, threshold=0.80):
+        if user_text and is_too_similar(candidate, user_text, threshold=0.75):
             return True
 
         # Check against recent history to prevent repetition
@@ -397,7 +405,6 @@ class AgentPlanner:
             merged_notes = f"{existing_note}; {notes}".strip("; ").strip()
             updates["notes"] = merged_notes
         if confidence:
-            # Keep a lightweight confidence marker in notes if the summary is still being formed.
             if not notes:
                 updates["notes"] = f"confidence={confidence:.2f}"
 
@@ -651,17 +658,18 @@ class AgentPlanner:
             return any(v >= 3 for v in counts.values())
         return False
 
-    def _action_from_llm(self, obj: dict) -> dict:
+    def _action_from_llm(self, obj: dict, user_text: str) -> dict:
         action = (obj.get("action") or "ignore").strip().lower()
         if action == "reply":
             return {"action": "reply", "text": (obj.get("text") or "").strip()}
         if action == "remember":
             return {"action": "remember", "key": (obj.get("key") or "note").strip(), "value": (obj.get("value") or obj.get("text") or "").strip()}
         if action == "read_channel":
+            low = (user_text or "").lower().strip()
             return {
                 "action": "read_channel",
                 "channel": (obj.get("channel") or "").strip(),
-                "limit": int(obj.get("limit") or 30),
+                "limit": self._read_limit_from_text(low),
                 "before": (obj.get("before") or "").strip(),
             }
         if action == "send_message":
@@ -685,6 +693,9 @@ class AgentPlanner:
 
         direct = self.direct_parser.parse(message, user_text)
         if direct:
+            # Enforce dynamic limit for direct parser as well if it's a read_channel action
+            if direct.get("action") == "read_channel":
+                direct["limit"] = self._read_limit_from_text((user_text or "").lower())
             return direct
 
         low = (user_text or "").lower().strip()
@@ -692,17 +703,13 @@ class AgentPlanner:
         last_action = (meta.get("last_action_type") or "").strip().lower()
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
-        last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
-            # If summary requested specifically and we have a fresh one
             if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
-                # But if they also say "more" or "earlier", we should probably read more
                 if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
                     return {"action": "reply", "text": last_read_summary}
 
-            # Anchor-based pagination
             return {
                 "action": "read_channel",
                 "channel": last_channel,
@@ -710,7 +717,6 @@ class AgentPlanner:
                 "before": last_read_anchor,
             }
 
-        # Bounded retries for duplicate/echo prevention
         for attempt in range(2):
             msgs = self.build_chat_messages(message, user_text)
             raw = await self.llm.chat(msgs, temperature=0.3 + (attempt * 0.1), max_tokens=220, frequency_penalty=0.5, presence_penalty=0.3)
@@ -737,7 +743,7 @@ class AgentPlanner:
                     return {"action": "reply", "text": cleaned}
                 continue
 
-            action = self._action_from_llm(parsed)
+            action = self._action_from_llm(parsed, user_text)
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -785,8 +791,6 @@ class AgentPlanner:
 
     async def summarize_channel(self, channel_id: str, force: bool = False):
         meta = self.store.get_channel_meta(channel_id) or {}
-
-        import time
         now = time.time()
 
         last_summary_ts = self._parse_db_timestamp(meta.get("summary_timestamp"))
@@ -798,7 +802,7 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        recent = self.store.get_recent_history(channel_id, 30)
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -820,7 +824,6 @@ class AgentPlanner:
             summary = self._fallback_summary_from_recent(recent)
 
         if summary and not self._is_bad_summary(summary):
-            import datetime
             self.store.update_channel_meta(
                 channel_id,
                 summary=summary[: self.settings.max_summary_chars],
@@ -835,12 +838,10 @@ class AgentPlanner:
     def _parse_db_timestamp(self, ts_str: str) -> float:
         if not ts_str:
             return 0.0
-        import datetime
         try:
             return datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
         except Exception:
             try:
-                # Fallback for SQLite CURRENT_TIMESTAMP format "YYYY-MM-DD HH:MM:SS"
                 return datetime.datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
             except Exception:
                 return 0.0
@@ -851,40 +852,42 @@ class AgentPlanner:
 
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
-
-        # Anti-spam cooldowns
-        import time
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
         last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
-        if now - last_autonomy_at < 120: # 2 min global
+        # Global autonomy cooldown: 2 min
+        if now - last_autonomy_at < 120:
+            return None
+
+        # 30% probabilistic roll to decide whether to consider autonomy
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
             return None
 
-        # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
-            if now - ts > 600: # 10 min
+            if now - ts > 600: # 10 min window
                 break
             active_msgs.append(r)
 
+        # Detect active conversation: >=5 messages
         if len(active_msgs) < 5:
             return None
 
+        # Detect >=2 distinct users (excluding bots/self)
         participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
         if len(participants_ids) < 2:
             return None
 
-        # Build participants info
         participants = []
         seen = set()
         for r in active_msgs:
@@ -896,7 +899,9 @@ class AgentPlanner:
             if not key or key in seen:
                 continue
             seen.add(key)
-            participants.append(self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3))
+            card = self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3)
+            if card:
+                participants.append(card)
 
         recent_text = "\n".join(
             f"{(r.get('speaker_name') or 'user')}: {(r.get('content') or '').strip()}"
@@ -924,18 +929,17 @@ class AgentPlanner:
             return {"action": "ignore"}
 
         prompt, last_interjection_at, last_emoji_at = res
-        import time
         now = time.time()
 
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Hard cooldowns: emoji (5 min), interjection (20 min)
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200:
                 return {"action": "ignore"}
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300:
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:
