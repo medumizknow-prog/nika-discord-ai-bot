@@ -47,7 +47,7 @@ class NikaDiscordClient(discord.Client):
                     self.store.ensure_user_card(str(member.id), username=member.name, display_name=member.display_name)
 
     async def on_message(self, message: discord.Message):
-        if message.author.bot:
+        if message.author.bot or not self.user:
             return
 
         channel_id = str(message.channel.id)
@@ -95,14 +95,13 @@ class NikaDiscordClient(discord.Client):
                         reply_text = strip_output_labels(clean_response(result.get("text", "")) or result.get("text", "").strip())
                         if reply_text:
                             await self.executor.safe_reply(message, reply_text)
-                            self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, reply_text)
+                            self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id), self.settings.bot_name, reply_text)
 
                     elif result.get("kind") == "status" and result.get("text") and auto.get("action") in {"react", "post_thought"}:
-                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
+                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id), self.settings.bot_name, result["text"])
 
                     elif result.get("kind") == "status" and result.get("text"):
-                        # Future non-silent autonomous actions may use this.
-                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
+                        self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id), self.settings.bot_name, result["text"])
 
                     # Mark cooldown after autonomous intervention.
                     current_meta = self.store.get_channel_meta(channel_id) or {}
@@ -131,13 +130,13 @@ class NikaDiscordClient(discord.Client):
                 reply_text = "Поняла."
             if reply_text:
                 await self.executor.safe_reply(message, reply_text)
-                self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, reply_text)
+                self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id), self.settings.bot_name, reply_text)
 
         elif kind == "observation":
             composed_raw = await self.planner.compose_read_response(message, planner_text, action, result)
             composed = strip_output_labels(clean_response(composed_raw) or composed_raw)
             await self.executor.safe_reply(message, composed)
-            self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, composed)
+            self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id), self.settings.bot_name, composed)
 
             # Cache the summary for follow-ups and future snapshot context.
             self.store.update_channel_meta(
@@ -154,13 +153,13 @@ class NikaDiscordClient(discord.Client):
             status_text = strip_output_labels(clean_response(result.get("text", "")) or result.get("text", "").strip())
             if status_text:
                 await self.executor.safe_reply(message, status_text)
-                self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, status_text)
+                self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id), self.settings.bot_name, status_text)
             if result.get("channel_id") and result.get("sent_text") and message.guild:
                 self.store.add_message(
                     str(result["channel_id"]),
                     guild_id,
                     "assistant",
-                    str(self.user.id) if self.user else "",
+                    str(self.user.id),
                     self.settings.bot_name,
                     strip_output_labels(clean_response(result["sent_text"]) or result["sent_text"]),
                 )
