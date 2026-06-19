@@ -129,7 +129,27 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if not low or low in {
+            "мм",
+            "мммммммммм",
+            "ммммммммм",
+            "м",
+            "мда",
+            "а",
+            "э",
+            "эх",
+            "ок",
+            "ok",
+            "ясно",
+            "яснопонятно",
+            "поняла",
+            "понял",
+            "пон",
+            "понятно",
+            "ага",
+            "угу",
+            "и че",
+        }:
             return True
 
         # Prevent very short responses
@@ -189,7 +209,7 @@ class AgentPlanner:
                 "до этого",
                 "раньше",
             ]
-        )
+        ) or any(p in low for p in ["continue", "more", "what else", "before that", "earlier", "а еще", "дальше", "что еще", "до этого", "раньше"])
 
     def _read_limit_from_text(self, low: str) -> int:
         deep_triggers = [
@@ -847,6 +867,10 @@ class AgentPlanner:
 
     def maybe_autonomy_prompt(self, message: discord.Message):
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
+            return None
+
+        import random
+        if random.random() > 0.3:
             return None
 
         cid = str(message.channel.id)
