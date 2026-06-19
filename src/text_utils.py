@@ -6,6 +6,7 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
+    text = text.replace("ё", "е")
     text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
@@ -24,7 +25,8 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
     if na in nb or nb in na:
         shorter = min(len(na), len(nb))
         longer = max(len(na), len(nb))
-        if longer > 0 and (shorter / longer) >= threshold:
+        # Use a slightly lower threshold for containment (e.g., "это круто" in "это очень круто")
+        if longer > 0 and (shorter / longer) >= (threshold - 0.1):
             return True
 
     words_a = set(na.split())
@@ -33,7 +35,7 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
     if words_a and words_b:
         overlap = len(words_a & words_b)
         union = len(words_a | words_b)
-        if union > 0 and (overlap / union) >= threshold:
+        if union > 0 and (overlap / union) >= (threshold - 0.2):
             return True
 
     return False
