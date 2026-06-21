@@ -86,7 +86,7 @@ class NikaDiscordClient(discord.Client):
 
         if not engage:
             auto = await self.planner.run_autonomy(message)
-            if auto.get("action") in {"react", "post_thought", "reply"}:
+            if auto and auto.get("action") in {"react", "post_thought", "reply"}:
                 try:
                     result = await self.executor.execute(message, auto)
 

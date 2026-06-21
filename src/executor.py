@@ -200,6 +200,7 @@ class ActionExecutor:
                 }
 
             items.reverse()
+            # items are now chronological: [oldest, ..., newest]
             first_message_id = items[0]["id"]
             last_message_id = items[-1]["id"]
 
@@ -207,7 +208,7 @@ class ActionExecutor:
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier" (fetching before)
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )
