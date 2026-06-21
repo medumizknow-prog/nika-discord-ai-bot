@@ -129,7 +129,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        garbage = {
+            "мм", "ммммммммммм", "ммммммммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и че", "и че?", "и чё", "и чё?"
+        }
+        if not low or low in garbage:
             return True
 
         # Prevent very short responses
@@ -693,14 +698,15 @@ class AgentPlanner:
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
         last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
-            if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
-                # But if they also say "more" or "earlier", we should probably read more
-                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
-                    return {"action": "reply", "text": last_read_summary}
+            is_summary_request = any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"])
+            is_continuation = any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before", "continue", "what else", "дальше"])
+
+            if is_summary_request and last_read_summary and not is_continuation:
+                return {"action": "reply", "text": last_read_summary}
 
             # Anchor-based pagination
             return {
@@ -738,6 +744,9 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(user_text)
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -798,7 +807,14 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        limit = 30
+        last_read_summary = meta.get("last_read_summary")
+        if last_read_summary:
+            # If we already have a read summary, maybe we don't need to summarize raw history again
+            # but usually summarize_channel is for background channel memory.
+            pass
+
+        recent = self.store.get_recent_history(channel_id, limit) # Fetch raw history
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -854,6 +870,7 @@ class AgentPlanner:
 
         # Anti-spam cooldowns
         import time
+        import random
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
@@ -861,6 +878,10 @@ class AgentPlanner:
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         if now - last_autonomy_at < 120: # 2 min global
+            return None
+
+        # Probabilistic decide: 30% chance to even consider autonomous action
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
@@ -884,6 +905,9 @@ class AgentPlanner:
         if len(participants_ids) < 2:
             return None
 
+        # Anti-spam: interjection cooldown: 20 min (1200s), emoji cooldown: 5 min (300s)
+        # Global autonomy cooldown: 2 min (120) is checked at the start.
+
         # Build participants info
         participants = []
         seen = set()
@@ -896,7 +920,9 @@ class AgentPlanner:
             if not key or key in seen:
                 continue
             seen.add(key)
-            participants.append(self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3))
+            card = self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3)
+            if card:
+                participants.append(card)
 
         recent_text = "\n".join(
             f"{(r.get('speaker_name') or 'user')}: {(r.get('content') or '').strip()}"
