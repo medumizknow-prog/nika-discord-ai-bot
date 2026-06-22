@@ -129,7 +129,11 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        filler = {
+            "мм", "ммм", "мммм", "ммммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и че", "и че?"
+        }
+        if not low or low in filler or any(low.startswith(f) for f in ["ммм", "ааа", "эээ"]):
             return True
 
         # Prevent very short responses
@@ -192,6 +196,7 @@ class AgentPlanner:
         )
 
     def _read_limit_from_text(self, low: str) -> int:
+        low = (low or "").lower()
         deep_triggers = [
             "подроб",
             "полностью",
@@ -216,6 +221,7 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "что там было",
         ]
         summary_triggers = [
             "дай сводку",
@@ -693,7 +699,7 @@ class AgentPlanner:
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
         last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or meta.get("last_read_first_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
@@ -702,7 +708,8 @@ class AgentPlanner:
                 if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
                     return {"action": "reply", "text": last_read_summary}
 
-            # Anchor-based pagination
+            # Anchor-based pagination: use last_read_anchor (oldest message of last batch)
+            # as 'before' to fetch older messages.
             return {
                 "action": "read_channel",
                 "channel": last_channel,
@@ -798,7 +805,7 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        recent = self.store.get_recent_history(channel_id, 50) # Fetch more history for better summary
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -849,6 +856,11 @@ class AgentPlanner:
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
             return None
 
+        # 30% probabilistic roll to reduce bot intrusion
+        import random
+        if random.random() > 0.3:
+            return None
+
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
@@ -863,7 +875,7 @@ class AgentPlanner:
         if now - last_autonomy_at < 120: # 2 min global
             return None
 
-        recent_rows = self.store.get_recent_history_rows(cid, 20)
+        recent_rows = self.store.get_recent_history_rows(cid, 30)
         if not recent_rows:
             return None
 
@@ -875,12 +887,14 @@ class AgentPlanner:
                 ts = now
             if now - ts > 600: # 10 min
                 break
-            active_msgs.append(r)
+            # Ignore bot messages when counting active conversation messages
+            if (r.get("role") or "").lower() == "user":
+                active_msgs.append(r)
 
         if len(active_msgs) < 5:
             return None
 
-        participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
+        participants_ids = {r.get("speaker_id") for r in active_msgs if r.get("speaker_id")}
         if len(participants_ids) < 2:
             return None
 
