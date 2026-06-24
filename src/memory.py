@@ -67,7 +67,19 @@ class MemoryStore:
         )
         """)
 
-
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -82,6 +94,7 @@ class MemoryStore:
             relationship_trend TEXT DEFAULT '',
             opinion TEXT DEFAULT '',
             topics TEXT DEFAULT '',
+            recurring_topics TEXT DEFAULT '',
             activity_level TEXT DEFAULT '',
             behaviors TEXT DEFAULT '',
             notes TEXT DEFAULT '',
@@ -206,6 +219,7 @@ class MemoryStore:
         self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
         self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
         self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "recurring_topics TEXT DEFAULT ''")
 
         # other channel_meta migrations
         self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
@@ -350,6 +364,7 @@ class MemoryStore:
             "relationship_trend",
             "opinion",
             "topics",
+            "recurring_topics",
             "activity_level",
             "behaviors",
             "notes",
@@ -540,7 +555,7 @@ class MemoryStore:
     def get_recent_history_rows(self, channel_id: str, limit: int = 8):
         rows = self.cur.execute(
             """
-            SELECT role, speaker_id, speaker_name, content, attachments, id
+            SELECT role, speaker_id, speaker_name, content, attachments, id, created_at
             FROM history
             WHERE channel_id = ?
             ORDER BY id DESC
@@ -654,8 +669,8 @@ class MemoryStore:
                 lines.append(f"Тренд отношений: {user_card['relationship_trend']}")
             if user_card.get("opinion"):
                 lines.append(f"Мнение Nika: {user_card['opinion']}")
-            if user_card.get("topics"):
-                lines.append(f"Темы: {user_card['topics']}")
+            if user_card.get("recurring_topics"):
+                lines.append(f"Темы: {user_card['recurring_topics']}")
             if user_card.get("activity_level"):
                 lines.append(f"Активность: {user_card['activity_level']}")
             if user_card.get("behaviors"):

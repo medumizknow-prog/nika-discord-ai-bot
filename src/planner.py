@@ -129,7 +129,12 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        degenerate = {
+            "мм", "ммм", "мммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и чё", "и че", "ну", "да", "нет"
+        }
+        if not low or low in degenerate:
             return True
 
         # Prevent very short responses
@@ -216,6 +221,7 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "что там было",
         ]
         summary_triggers = [
             "дай сводку",
@@ -239,6 +245,7 @@ class AgentPlanner:
             "last",
             "latest",
         ]
+
         if any(p in low for p in deep_triggers):
             return 80
         if any(p in low for p in summary_triggers):
@@ -697,9 +704,12 @@ class AgentPlanner:
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
-            if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
+            summary_keywords = ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]
+            continuation_keywords = ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before", "что еще", "что ещё"]
+
+            if any(k in low for k in summary_keywords) and last_read_summary:
                 # But if they also say "more" or "earlier", we should probably read more
-                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
+                if not any(k in low for k in continuation_keywords):
                     return {"action": "reply", "text": last_read_summary}
 
             # Anchor-based pagination
@@ -798,7 +808,7 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        recent = self.store.get_recent_history(channel_id, 30)  # Fetch raw history
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -860,20 +870,22 @@ class AgentPlanner:
         last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
-        if now - last_autonomy_at < 120: # 2 min global
+        if now - last_autonomy_at < 120:  # 2 min global cooldown
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
             return None
 
-        # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
+        # Heuristic for active conversation:
+        # 1. >= 5 messages in the last 10 minutes.
+        # 2. >= 2 distinct human users involved in those messages.
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
-            if now - ts > 600: # 10 min
+            if now - ts > 600:  # 10 min window
                 break
             active_msgs.append(r)
 
@@ -884,7 +896,12 @@ class AgentPlanner:
         if len(participants_ids) < 2:
             return None
 
-        # Build participants info
+        # Probabilistic decide: 30% chance to even consider acting
+        import random
+        if random.random() > 0.3:
+            return None
+
+        # Build participants info for context
         participants = []
         seen = set()
         for r in active_msgs:
@@ -911,8 +928,8 @@ class AgentPlanner:
                 "content": (
                     f"Последние сообщения канала:\n{recent_text}\n\n"
                     f"Участники:\n" + ("\n".join(f"- {p}" for p in participants) if participants else "- нет карточек") + "\n\n"
-                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s (min 1200s and 300s)\n"
-                    "Выбери действие. Если interjection или reply — они должны быть очень короткими."
+                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s (min requirements: 1200s and 300s)\n"
+                    "Выбери действие. Будь краткой."
                 ),
             },
         ]
@@ -927,15 +944,19 @@ class AgentPlanner:
         import time
         now = time.time()
 
-        raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
+        try:
+            raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
+        except Exception:
+            return {"action": "ignore"}
+
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Hard cooldown enforcement
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200:  # 20 min interjection cooldown
                 return {"action": "ignore"}
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300:  # 5 min emoji cooldown
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:
