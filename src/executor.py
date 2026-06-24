@@ -203,11 +203,14 @@ class ActionExecutor:
             first_message_id = items[0]["id"]
             last_message_id = items[-1]["id"]
 
+            # Anchor for "older" is the oldest message in the retrieved set.
+            # discord.py history(before=X) returns messages chronologically NEWER than the limit,
+            # but we read them from newest to oldest. After reversing, items[0] is the oldest.
             self.store.record_read_state(
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=first_message_id,
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )

@@ -50,6 +50,10 @@ class NikaDiscordClient(discord.Client):
         if message.author.bot:
             return
 
+        # Explicitly ignore self to prevent recursive loops
+        if self.user and message.author.id == self.user.id:
+            return
+
         channel_id = str(message.channel.id)
         guild_id = str(message.guild.id) if message.guild else ""
         raw_text = (message.content or "").strip()
