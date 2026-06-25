@@ -50,6 +50,10 @@ class NikaDiscordClient(discord.Client):
         if message.author.bot:
             return
 
+        # self-trigger guard
+        if self.user and message.author.id == self.user.id:
+            return
+
         channel_id = str(message.channel.id)
         guild_id = str(message.guild.id) if message.guild else ""
         raw_text = (message.content or "").strip()
@@ -62,7 +66,7 @@ class NikaDiscordClient(discord.Client):
         self.store.bump_user_card(str(message.author.id), username=message.author.name, display_name=message.author.display_name)
         self.store.add_message(channel_id, guild_id, "user", str(message.author.id), message.author.display_name, planner_text, attachments=att_text)
 
-        # Lightweight memory refresh for user cards runs in the background.
+        # Implementation: User Social Memory update via background task
         try:
             asyncio.create_task(self.planner.refresh_user_card(message, planner_text))
         except Exception:
