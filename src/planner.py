@@ -129,13 +129,20 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        # Prevent filler garbage and degenerate responses
+        garbage = {
+            "мм", "ммм", "мммм", "ммммм", "м", "мда", "а", "э", "эх",
+            "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+            "ага", "угу", "и чё", "и че"
+        }
+        if not low or low in garbage:
             return True
 
-        # Prevent very short responses
+        # Prevent very short responses (less than 2 characters normalized)
         if len(low) < 2:
             return True
 
+        # normalization and similarity comparison
         if is_too_similar(candidate, user_text, threshold=0.80):
             return True
 
@@ -208,29 +215,21 @@ class AgentPlanner:
             "детально",
             "досконально",
             "что обсуждали",
-            "что происходило",
-            "что там писали",
-            "что писали",
             "сводка",
+            "что там было",
             "а еще",
             "что еще",
             "подробнее",
             "коротко",
+            "что происходило",
         ]
         summary_triggers = [
-            "дай сводку",
-            "короткую сводку",
-            "сводку",
-            "что обсуждали",
-            "обсуждали",
-            "что там было",
             "что там писали",
             "что писали",
             "о чем говорили",
             "о чём говорили",
             "расскажи",
             "поясни",
-            "что происходило",
         ]
         latest_triggers = [
             "последнее",
@@ -693,16 +692,23 @@ class AgentPlanner:
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
         last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        # last_read_anchor_message_id is used for pagination (older messages)
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or meta.get("last_read_first_message_id") or "").strip()
 
-        if self._read_followup(low) and last_action == "read_channel" and last_channel:
+        # True pagination with continuation phrases
+        is_continuation = any(p in low for p in [
+            "continue", "more", "what else", "before that", "earlier",
+            "а еще", "дальше", "что еще", "до этого", "раньше", "еще"
+        ])
+
+        if (self._read_followup(low) or is_continuation) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
             if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
                 # But if they also say "more" or "earlier", we should probably read more
-                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
+                if not is_continuation:
                     return {"action": "reply", "text": last_read_summary}
 
-            # Anchor-based pagination
+            # Anchor-based pagination (fetching older messages)
             return {
                 "action": "read_channel",
                 "channel": last_channel,
@@ -793,12 +799,13 @@ class AgentPlanner:
         last_summary_count = int(meta.get("last_summary_count") or 0)
         current_count = int(meta.get("message_count") or 0)
 
-        # Cache for 20 minutes unless significant activity (>10 new messages)
+        # Cache summary: valid for 20 minutes, invalidate if significant new activity (>10 messages)
         if not force and last_summary_ts > 0:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        # Fetch raw history for summary pass via LLM
+        recent = self.store.get_recent_history(channel_id, 50)
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -849,6 +856,11 @@ class AgentPlanner:
         if not self.settings.autonomy_enabled or message.author.bot or isinstance(message.channel, discord.DMChannel):
             return None
 
+        import random
+        # 30% probabilistic roll to decide whether to consider active conversations
+        if random.random() > 0.3:
+            return None
+
         cid = str(message.channel.id)
         meta = self.store.get_channel_meta(cid) or {}
 
@@ -860,7 +872,8 @@ class AgentPlanner:
         last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
-        if now - last_autonomy_at < 120: # 2 min global
+        # global autonomy cooldown: 2 min
+        if now - last_autonomy_at < 120:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
@@ -870,8 +883,12 @@ class AgentPlanner:
         # Detect active conversation: >=5 messages, >=2 distinct users, within last 10 minutes
         active_msgs = []
         for r in reversed(recent_rows):
+            # never trigger on bot messages
+            if (r.get("role") or "").lower() == "bot" or (r.get("speaker_id") == str(self.settings.bot_id if hasattr(self.settings, "bot_id") else "")):
+                continue
+
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
@@ -880,6 +897,7 @@ class AgentPlanner:
         if len(active_msgs) < 5:
             return None
 
+        # distinct users (excluding bots)
         participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
         if len(participants_ids) < 2:
             return None
@@ -928,14 +946,18 @@ class AgentPlanner:
         now = time.time()
 
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
+        if not raw:
+            return {"action": "ignore"}
+
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Anti-spam: interjection cooldown: 20 min (1200s)
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200:
                 return {"action": "ignore"}
+        # Anti-spam: emoji cooldown: 5 min (300s)
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300:
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:

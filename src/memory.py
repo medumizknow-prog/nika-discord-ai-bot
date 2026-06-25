@@ -67,7 +67,19 @@ class MemoryStore:
         )
         """)
 
-
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -178,10 +190,29 @@ class MemoryStore:
         """)
 
         # migrations for older DBs
+        self._ensure_column("channel_meta", "summary TEXT DEFAULT ''")
         self._ensure_column("channel_meta", "summary_timestamp TEXT")
+        self._ensure_column("channel_meta", "message_count INTEGER DEFAULT 0")
+        self._ensure_column("channel_meta", "last_summary_count INTEGER DEFAULT 0")
+        self._ensure_column("channel_meta", "mood TEXT DEFAULT 'calm'")
+        self._ensure_column("channel_meta", "energy REAL DEFAULT 0.5")
+        self._ensure_column("channel_meta", "sass REAL DEFAULT 0.5")
+        self._ensure_column("channel_meta", "last_target_channel_id TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_target_user_id TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_reaction TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_bot_post_count INTEGER DEFAULT 0")
+        self._ensure_column("channel_meta", "last_read_limit INTEGER DEFAULT 0")
         self._ensure_column("channel_meta", "last_read_anchor_message_id TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_read_first_message_id TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_read_last_message_id TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_read_summary TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "last_autonomy_count INTEGER DEFAULT 0")
+        self._ensure_column("channel_meta", "last_autonomy_at TEXT")
         self._ensure_column("channel_meta", "last_interjection_at TEXT")
         self._ensure_column("channel_meta", "last_emoji_at TEXT")
+        self._ensure_column("channel_meta", "last_interjection_type TEXT DEFAULT ''")
+        self._ensure_column("channel_meta", "updated_at TEXT")
 
         self.cur.execute("""
         UPDATE channel_meta
@@ -201,36 +232,43 @@ class MemoryStore:
         self.db.commit()
 
         # user_cards migrations
+        self._ensure_column("user_cards", "username TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "display_name TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "summary TEXT DEFAULT ''")
         self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
         self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "traits TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "relationship TEXT DEFAULT ''")
         self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "opinion TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "topics TEXT DEFAULT ''")
         self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
         self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
-
-        # other channel_meta migrations
-        self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_reaction TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_read_limit INTEGER DEFAULT 0")
-        self._ensure_column("channel_meta", "last_read_first_message_id TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_read_last_message_id TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_read_summary TEXT DEFAULT ''")
-        self._ensure_column("channel_meta", "last_autonomy_count INTEGER DEFAULT 0")
-        self._ensure_column("channel_meta", "last_autonomy_at TEXT")
-        self._ensure_column("channel_meta", "last_interjection_type TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "notes TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "affinity INTEGER DEFAULT 0")
+        self._ensure_column("user_cards", "messages_seen INTEGER DEFAULT 0")
+        self._ensure_column("user_cards", "last_seen TEXT")
+        self._ensure_column("user_cards", "updated_at TEXT")
 
         self.db.commit()
 
     def ensure_profile(self, user_id: str, username: str = "", display_name: str = "") -> None:
         self.cur.execute(
             """
-            INSERT INTO profiles (user_id, username, display_name, last_seen)
+            INSERT OR IGNORE INTO profiles (user_id, username, display_name, last_seen)
             VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(user_id) DO UPDATE SET
-                username=excluded.username,
-                display_name=excluded.display_name,
-                last_seen=CURRENT_TIMESTAMP
             """,
             (user_id, username or "", display_name or ""),
+        )
+        self.cur.execute(
+            """
+            UPDATE profiles SET
+                username = CASE WHEN ? != '' THEN ? ELSE username END,
+                display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+                last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (username or "", username or "", display_name or "", display_name or "", user_id),
         )
         self.db.commit()
 
@@ -277,11 +315,23 @@ class MemoryStore:
         self.upsert_profile_fields(user_id, notes=new_notes)
 
     def adjust_affinity(self, user_id: str, delta: int) -> None:
+        # Update legacy profiles table
         self.cur.execute(
             """
             UPDATE profiles
             SET affinity = COALESCE(affinity, 0) + ?,
                 last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
+        # Also update newer user_cards table for consistency
+        self.cur.execute(
+            """
+            UPDATE user_cards
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
             WHERE user_id = ?
             """,
             (delta, user_id),
