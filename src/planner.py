@@ -129,7 +129,10 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if not low or low in {
+            "мм", "мммм", "ммммм", "мммммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и че", "и чё"
+        }:
             return True
 
         # Prevent very short responses
@@ -683,6 +686,9 @@ class AgentPlanner:
         self.maybe_learn_explicit_memory(message.author, user_text)
         asyncio.create_task(self.refresh_user_card(message, user_text))
 
+        # Dynamically set limit based on text content
+        limit_override = self._read_limit_from_text((user_text or "").lower())
+
         direct = self.direct_parser.parse(message, user_text)
         if direct:
             return direct
@@ -706,7 +712,7 @@ class AgentPlanner:
             return {
                 "action": "read_channel",
                 "channel": last_channel,
-                "limit": self._read_limit_from_text(low),
+                "limit": limit_override,
                 "before": last_read_anchor,
             }
 
@@ -738,6 +744,10 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+
+            if action.get("action") == "read_channel":
+                action["limit"] = limit_override
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -854,6 +864,7 @@ class AgentPlanner:
 
         # Anti-spam cooldowns
         import time
+        import random
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
@@ -861,6 +872,10 @@ class AgentPlanner:
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         if now - last_autonomy_at < 120: # 2 min global
+            return None
+
+        # 30% probabilistic roll
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
