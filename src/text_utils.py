@@ -5,8 +5,9 @@ from typing import Optional
 def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
-    text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    text = text.lower().replace("ё", "е")
+    # Preserve Cyrillic, Latin, and digits. Remove other punctuation/symbols.
+    text = re.sub(r"[^a-zа-я0-9\s]", "", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 

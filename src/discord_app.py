@@ -84,6 +84,7 @@ class NikaDiscordClient(discord.Client):
         preview_action = self.planner.direct_parser.parse(message, planner_text)
         engage = engage or called or bool(preview_action)
 
+        # Do not trigger autonomy if it was a direct engagement or if the message is from a bot.
         if not engage:
             auto = await self.planner.run_autonomy(message)
             if auto.get("action") in {"react", "post_thought", "reply"}:
