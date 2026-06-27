@@ -126,10 +126,16 @@ class AgentPlanner:
         return ""
 
     def _looks_like_echo(self, candidate: str, user_text: str, recent) -> bool:
+        """
+        Degenerate response guard that filters out filler garbage and echoes.
+        """
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if not low or low in {
+            "мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok",
+            "ясно", "яснопонятно", "пон", "понятно", "ага", "угу", "и че", "и че", "мда", "эх", "мммм"
+        }:
             return True
 
         # Prevent very short responses
@@ -274,6 +280,11 @@ class AgentPlanner:
         return hints
 
     async def refresh_user_card(self, message: discord.Message, user_text: str) -> None:
+        """
+        Background task to update user social memory profiles in the SQLite database,
+        ensuring persistent social intelligence without blocking message processing.
+        Tracks interests, communication style, relationship trend, affinity, and recurring topics.
+        """
         if not message.guild or message.author.bot:
             return
 
@@ -699,7 +710,7 @@ class AgentPlanner:
             # If summary requested specifically and we have a fresh one
             if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
                 # But if they also say "more" or "earlier", we should probably read more
-                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
+                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before", "дальше", "что еще", "что ещё"]):
                     return {"action": "reply", "text": last_read_summary}
 
             # Anchor-based pagination
@@ -738,6 +749,11 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+            if action.get("action") == "read_channel":
+                # Decision method in src/planner.py explicitly overrides the limit parameter for all read_channel actions
+                # by calling _read_limit_from_text(user_text), ensuring keyword-based dynamic window sizing.
+                action["limit"] = self._read_limit_from_text(low)
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -863,6 +879,11 @@ class AgentPlanner:
         if now - last_autonomy_at < 120: # 2 min global
             return None
 
+        # 30% probabilistic roll
+        import random
+        if random.random() > 0.3:
+            return None
+
         recent_rows = self.store.get_recent_history_rows(cid, 20)
         if not recent_rows:
             return None
@@ -880,6 +901,7 @@ class AgentPlanner:
         if len(active_msgs) < 5:
             return None
 
+        # Filter participants by role 'user' when calculating the distinct user count for its trigger heuristic
         participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
         if len(participants_ids) < 2:
             return None

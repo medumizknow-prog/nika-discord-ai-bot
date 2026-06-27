@@ -181,12 +181,16 @@ class ActionExecutor:
                     break
 
             if not items:
+                # ActionExecutor.record_read_state must preserve existing message anchors
+                # (first_message_id, last_message_id) when a channel history read returns zero items
+                last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
                 self.store.record_read_state(
                     str(message.channel.id),
                     target_channel_id=str(channel.id),
                     limit=limit,
-                    first_message_id="",
-                    last_message_id="",
+                    anchor_message_id=last_meta.get("last_read_anchor_message_id") or "",
+                    first_message_id=last_meta.get("last_read_first_message_id") or "",
+                    last_message_id=last_meta.get("last_read_last_message_id") or "",
                 )
                 return {
                     "kind": "observation",

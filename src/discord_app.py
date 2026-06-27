@@ -139,7 +139,8 @@ class NikaDiscordClient(discord.Client):
             await self.executor.safe_reply(message, composed)
             self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, composed)
 
-            # Cache the summary for follow-ups and future snapshot context.
+            # After generating a response from raw history, persist 'last_read_summary' in channel_meta
+            # to ensure the LLM uses the cached summary for future context instead of repeated raw history processing.
             self.store.update_channel_meta(
                 channel_id,
                 last_read_summary=composed,
