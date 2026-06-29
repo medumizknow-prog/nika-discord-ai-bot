@@ -104,6 +104,12 @@ class NikaDiscordClient(discord.Client):
                         # Future non-silent autonomous actions may use this.
                         self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
 
+                    # Persist summary if autonomous action was a read_channel with observation
+                    if result.get("kind") == "observation" and result.get("text"):
+                        composed_raw = await self.planner.compose_read_response(message, planner_text, auto, result)
+                        composed = strip_output_labels(clean_response(composed_raw) or composed_raw)
+                        self.store.update_channel_meta(channel_id, last_read_summary=composed)
+
                     # Mark cooldown after autonomous intervention.
                     current_meta = self.store.get_channel_meta(channel_id) or {}
                     self.store.record_autonomy_state(

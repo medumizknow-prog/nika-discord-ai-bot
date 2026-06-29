@@ -129,7 +129,29 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        filler = {
+            "мм",
+            "мммм",
+            "ммммм",
+            "мммммм",
+            "м",
+            "мда",
+            "а",
+            "э",
+            "эх",
+            "ок",
+            "ok",
+            "ясно",
+            "яснопонятно",
+            "поняла",
+            "понял",
+            "пон",
+            "понятно",
+            "ага",
+            "угу",
+            "и че",
+        }
+        if not low or low in filler:
             return True
 
         # Prevent very short responses
@@ -207,15 +229,6 @@ class AgentPlanner:
             "развёрнуто",
             "детально",
             "досконально",
-            "что обсуждали",
-            "что происходило",
-            "что там писали",
-            "что писали",
-            "сводка",
-            "а еще",
-            "что еще",
-            "подробнее",
-            "коротко",
         ]
         summary_triggers = [
             "дай сводку",
@@ -230,6 +243,11 @@ class AgentPlanner:
             "о чём говорили",
             "расскажи",
             "поясни",
+            "что происходило",
+            "а еще",
+            "что еще",
+            "подробнее",
+            "коротко",
             "что происходило",
         ]
         latest_triggers = [
@@ -693,7 +711,7 @@ class AgentPlanner:
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
         last_read_limit = int(meta.get("last_read_limit") or 0)
-        last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
+        last_read_anchor = (meta.get("last_read_anchor_message_id") or meta.get("last_read_first_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
             # If summary requested specifically and we have a fresh one
@@ -738,6 +756,8 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -921,6 +941,10 @@ class AgentPlanner:
     async def run_autonomy(self, message: discord.Message) -> Dict[str, Any]:
         res = self.maybe_autonomy_prompt(message)
         if not res:
+            return {"action": "ignore"}
+
+        import random
+        if random.random() > 0.3:
             return {"action": "ignore"}
 
         prompt, last_interjection_at, last_emoji_at = res
