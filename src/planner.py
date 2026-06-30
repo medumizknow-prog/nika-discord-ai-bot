@@ -129,7 +129,10 @@ class AgentPlanner:
         if not candidate:
             return True
         low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if not low or low in {
+            "мм", "мммм", "ммммм", "мммммм", "м", "мда", "а", "э", "эх", "ок", "ok",
+            "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно", "ага", "угу", "и че"
+        }:
             return True
 
         # Prevent very short responses
@@ -216,6 +219,7 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "что там было",
         ]
         summary_triggers = [
             "дай сводку",
@@ -692,7 +696,6 @@ class AgentPlanner:
         last_action = (meta.get("last_action_type") or "").strip().lower()
         last_channel = (meta.get("last_target_channel_id") or "").strip()
         last_read_summary = (meta.get("last_read_summary") or "").strip()
-        last_read_limit = int(meta.get("last_read_limit") or 0)
         last_read_anchor = (meta.get("last_read_first_message_id") or "").strip()
 
         if self._read_followup(low) and last_action == "read_channel" and last_channel:
@@ -738,6 +741,11 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+
+            # Explicitly override read_channel limit based on user keywords
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -796,6 +804,7 @@ class AgentPlanner:
         # Cache for 20 minutes unless significant activity (>10 new messages)
         if not force and last_summary_ts > 0:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
+                # Still within cache time and no significant activity
                 return
 
         recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
@@ -861,6 +870,11 @@ class AgentPlanner:
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         if now - last_autonomy_at < 120: # 2 min global
+            return None
+
+        # Probabilistic decide: 30% roll
+        import random
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)

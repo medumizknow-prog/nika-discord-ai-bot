@@ -203,9 +203,14 @@ class MemoryStore:
         # user_cards migrations
         self._ensure_column("user_cards", "interests TEXT DEFAULT ''")
         self._ensure_column("user_cards", "communication_style TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "traits TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "relationship TEXT DEFAULT ''")
         self._ensure_column("user_cards", "relationship_trend TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "opinion TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "topics TEXT DEFAULT ''")
         self._ensure_column("user_cards", "activity_level TEXT DEFAULT ''")
         self._ensure_column("user_cards", "behaviors TEXT DEFAULT ''")
+        self._ensure_column("user_cards", "affinity INTEGER DEFAULT 0")
 
         # other channel_meta migrations
         self._ensure_column("channel_meta", "last_action_type TEXT DEFAULT ''")
@@ -664,6 +669,8 @@ class MemoryStore:
                 lines.append(f"Карточка-заметки: {user_card['notes']}")
             if user_card.get("messages_seen") is not None:
                 lines.append(f"Сообщений: {int(user_card['messages_seen'] or 0)}")
+            if user_card.get("affinity") is not None:
+                lines.append(f"Affinity (card): {int(user_card['affinity'] or 0)}")
 
         for pref in prefs:
             lines.append(f"Предпочтение: {pref['key']}={pref['value']} ({float(pref['weight'] or 0):+.2f})")
