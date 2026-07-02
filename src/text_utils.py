@@ -6,7 +6,11 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    # Replace 'ё' with 'е' for better comparison
+    text = text.replace("ё", "е")
+    # Remove non-alphanumeric characters but preserve Cyrillic and Latin
+    text = re.sub(r"[^a-zа-я0-9\s]", "", text, flags=re.IGNORECASE)
+    # Collapse multiple spaces
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -21,12 +25,14 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
     if na == nb:
         return True
 
+    # Character-level overlap check for minor variations
     if na in nb or nb in na:
         shorter = min(len(na), len(nb))
         longer = max(len(na), len(nb))
         if longer > 0 and (shorter / longer) >= threshold:
             return True
 
+    # Word-set Jaccard similarity
     words_a = set(na.split())
     words_b = set(nb.split())
 
@@ -35,6 +41,29 @@ def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
         union = len(words_a | words_b)
         if union > 0 and (overlap / union) >= threshold:
             return True
+
+    return False
+
+
+def is_degenerate(text: str) -> bool:
+    """Checks for filler garbage and degenerate responses."""
+    low = normalize_compare_text(text)
+    if not low:
+        return True
+
+    fillers = {
+        "мм", "ммм", "мммм", "ммммм", "мммммм",
+        "м", "мда", "а", "э", "эх", "ок", "ok",
+        "ясно", "яснопонятно", "поняла", "понял",
+        "пон", "понятно", "ага", "угу", "и че", "и че"
+    }
+
+    if low in fillers:
+        return True
+
+    # Repeated single character check (e.g. "мммммм")
+    if len(low) > 1 and len(set(low)) == 1:
+        return True
 
     return False
 
@@ -114,13 +143,7 @@ def sanitize_summary_text(text: str) -> str:
             text = text[len(prefix):].strip()
             break
 
-    lines = []
-    for line in text.splitlines():
-        line = line.strip()
-        if len(line) < 2:
-            lines.append(line)
-
-    return "\n".join(lines).strip()
+    return text.strip()
 
 
 def extract_json_object(text: str) -> dict:
