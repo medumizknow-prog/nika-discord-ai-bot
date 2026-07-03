@@ -216,6 +216,9 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "what happened",
+            "what was discussed",
+            "summary",
         ]
         summary_triggers = [
             "дай сводку",
@@ -230,6 +233,7 @@ class AgentPlanner:
             "о чём говорили",
             "расскажи",
             "поясни",
+            "что происходило",
             "что происходило",
         ]
         latest_triggers = [
@@ -685,6 +689,9 @@ class AgentPlanner:
 
         direct = self.direct_parser.parse(message, user_text)
         if direct:
+            # Explicitly override limit based on keywords even for direct actions
+            if direct.get("action") == "read_channel":
+                direct["limit"] = self._read_limit_from_text((user_text or "").lower())
             return direct
 
         low = (user_text or "").lower().strip()
@@ -798,19 +805,21 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        # Fetch raw history for summary pass
+        recent = self.store.get_recent_history(channel_id, 50)
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
             return
 
+        # LLM summary pass
         raw = await self.llm.chat(
             [
                 {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
-                {"role": "user", "content": f"Текущая сводка:\n{cur or 'нет'}\n\nПоследний диалог:\n{recent_text}\n\nНовая короткая сводка:"},
+                {"role": "user", "content": f"Текущая сводка:\n{cur or 'нет'}\n\nПоследний диалог:\n{recent_text}\n\nОбнови сводку, сохранив важные факты, интересы участников и текущие темы обсуждения. Будь лаконичной."},
             ],
             temperature=0.2,
-            max_tokens=250,
+            max_tokens=300,
             frequency_penalty=0.1,
             presence_penalty=0.0,
         )
@@ -819,6 +828,7 @@ class AgentPlanner:
         if not summary or self._is_bad_summary(summary):
             summary = self._fallback_summary_from_recent(recent)
 
+        # Persist summary
         if summary and not self._is_bad_summary(summary):
             import datetime
             self.store.update_channel_meta(
@@ -860,7 +870,12 @@ class AgentPlanner:
         last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
-        if now - last_autonomy_at < 120: # 2 min global
+        if now - last_autonomy_at < 120: # 2 min global autonomy cooldown
+            return None
+
+        # 30% probabilistic decide to even consider autonomy
+        import random
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
@@ -871,25 +886,25 @@ class AgentPlanner:
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
-            if now - ts > 600: # 10 min
+            if now - ts > 600: # 10 min window
                 break
             active_msgs.append(r)
 
-        if len(active_msgs) < 5:
+        # Count only non-bot, non-self messages for heuristic
+        user_msgs = [r for r in active_msgs if (r.get("role") or "").lower() == "user"]
+        if len(user_msgs) < 5:
             return None
 
-        participants_ids = {r.get("speaker_id") for r in active_msgs if (r.get("role") or "").lower() == "user"}
+        participants_ids = {r.get("speaker_id") for r in user_msgs}
         if len(participants_ids) < 2:
             return None
 
         # Build participants info
         participants = []
         seen = set()
-        for r in active_msgs:
-            if (r.get("role") or "").lower() != "user":
-                continue
+        for r in user_msgs:
             sid = (r.get("speaker_id") or "").strip()
             sname = (r.get("speaker_name") or "").strip()
             key = sid or sname.lower()
@@ -900,7 +915,7 @@ class AgentPlanner:
 
         recent_text = "\n".join(
             f"{(r.get('speaker_name') or 'user')}: {(r.get('content') or '').strip()}"
-            for r in reversed(active_msgs[-10:])
+            for r in reversed(user_msgs[-10:])
             if (r.get("content") or "").strip()
         )
 
@@ -911,7 +926,7 @@ class AgentPlanner:
                 "content": (
                     f"Последние сообщения канала:\n{recent_text}\n\n"
                     f"Участники:\n" + ("\n".join(f"- {p}" for p in participants) if participants else "- нет карточек") + "\n\n"
-                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s (min 1200s and 300s)\n"
+                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s\n"
                     "Выбери действие. Если interjection или reply — они должны быть очень короткими."
                 ),
             },

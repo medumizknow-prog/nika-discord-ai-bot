@@ -203,11 +203,12 @@ class ActionExecutor:
             first_message_id = items[0]["id"]
             last_message_id = items[-1]["id"]
 
+            # Anchor for "earlier" is the oldest message in the retrieved batch (items[0])
             self.store.record_read_state(
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=first_message_id,
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )

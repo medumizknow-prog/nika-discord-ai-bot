@@ -5,10 +5,32 @@ from typing import Optional
 def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
-    text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    text = text.lower().replace("ё", "е")
+    # Preserve alphanumeric (including Cyrillic and Latin) and whitespace
+    text = re.sub(r"[^a-zа-я0-9\s]", "", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def is_degenerate(text: str) -> bool:
+    norm = normalize_compare_text(text)
+    if not norm:
+        return True
+
+    # Common filler garbage and one-word echoes that are socially "empty"
+    garbage = {
+        "мм", "ммм", "мммм", "ммммм", "мммммм", "ммммммм", "м", "мда", "а", "э", "эх",
+        "ок", "ok", "ясно", "яснопонятно", "поняла", "понял", "пон", "понятно",
+        "ага", "угу", "и че", "и че"
+    }
+
+    if norm in garbage:
+        return True
+
+    if len(norm) < 2:
+        return True
+
+    return False
 
 
 def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:
