@@ -75,6 +75,13 @@ class DirectParser:
                 "что было",
                 "расскажи что там было",
                 "расскажи что там",
+                "continue",
+                "more",
+                "what else",
+                "before that",
+                "earlier",
+                "до этого",
+                "раньше",
             ]
         )
 

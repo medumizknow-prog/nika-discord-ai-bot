@@ -62,7 +62,7 @@ class NikaDiscordClient(discord.Client):
         self.store.bump_user_card(str(message.author.id), username=message.author.name, display_name=message.author.display_name)
         self.store.add_message(channel_id, guild_id, "user", str(message.author.id), message.author.display_name, planner_text, attachments=att_text)
 
-        # Lightweight memory refresh for user cards runs in the background.
+        # Lightweight memory refresh for user cards runs in the background for every message.
         try:
             asyncio.create_task(self.planner.refresh_user_card(message, planner_text))
         except Exception:
@@ -77,16 +77,13 @@ class NikaDiscordClient(discord.Client):
             self.settings.bot_aliases,
             self.settings.watch_channel_name,
         )
-        if self.planner.should_summarize(channel_id):
-            asyncio.create_task(self.planner.summarize_channel(channel_id))
-
         called = self.is_called(message)
         preview_action = self.planner.direct_parser.parse(message, planner_text)
         engage = engage or called or bool(preview_action)
 
         if not engage:
             auto = await self.planner.run_autonomy(message)
-            if auto.get("action") in {"react", "post_thought", "reply"}:
+            if auto.get("action") in {"react", "post_thought", "reply", "short_interject", "contextual_reply"}:
                 try:
                     result = await self.executor.execute(message, auto)
 
