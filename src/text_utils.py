@@ -6,9 +6,27 @@ def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
     text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    text = text.replace("ё", "е")
+    text = re.sub(r"[^\w\sа-я]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def is_degenerate(text: str) -> bool:
+    if not text:
+        return True
+    low = normalize_compare_text(text)
+    if not low:
+        return True
+    # Filter out common filler / empty-ish responses
+    bad_tokens = {
+        "мм", "ммм", "мда", "мдаа", "а", "э", "ээ", "о", "ок", "ok", "окей", "понял", "поняла", "ясно", "че", "чё", "и че", "и чё", "ну", "типа", "хз"
+    }
+    if low in bad_tokens:
+        return True
+    if len(low) < 2:
+        return True
+    return False
 
 
 def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:

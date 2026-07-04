@@ -157,10 +157,8 @@ class ActionExecutor:
             before_obj = discord.Object(id=int(before)) if before.isdigit() else None
 
             # Use a slightly larger scan window to avoid missing the tail around anchors.
-            scan_limit = min(100, max(limit + 10, 20))
+            scan_limit = min(120, max(limit + 10, 20))
             items = []
-            first_message_id = ""
-            last_message_id = ""
             history_kwargs = {"limit": scan_limit, "oldest_first": False}
             if before_obj:
                 history_kwargs["before"] = before_obj
@@ -181,12 +179,15 @@ class ActionExecutor:
                     break
 
             if not items:
+                # Keep existing anchors if we found nothing, to avoid resetting pagination
+                last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
                 self.store.record_read_state(
                     str(message.channel.id),
                     target_channel_id=str(channel.id),
                     limit=limit,
-                    first_message_id="",
-                    last_message_id="",
+                    anchor_message_id=last_meta.get("last_read_anchor_message_id") or "",
+                    first_message_id=last_meta.get("last_read_first_message_id") or "",
+                    last_message_id=last_meta.get("last_read_last_message_id") or "",
                 )
                 return {
                     "kind": "observation",
