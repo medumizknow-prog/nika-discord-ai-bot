@@ -19,6 +19,7 @@ from .prompts import (
 from .text_utils import (
     attachment_summary,
     clean_response,
+    is_degenerate,
     is_short_text,
     is_too_similar,
     normalize_compare_text,
@@ -128,13 +129,10 @@ class AgentPlanner:
     def _looks_like_echo(self, candidate: str, user_text: str, recent) -> bool:
         if not candidate:
             return True
-        low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+        if is_degenerate(candidate):
             return True
 
-        # Prevent very short responses
-        if len(low) < 2:
-            return True
+        low = normalize_compare_text(candidate)
 
         if is_too_similar(candidate, user_text, threshold=0.80):
             return True
@@ -216,6 +214,9 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "сводка",
+            "что там было",
+            "что происходило",
         ]
         summary_triggers = [
             "дай сводку",
@@ -231,6 +232,7 @@ class AgentPlanner:
             "расскажи",
             "поясни",
             "что происходило",
+            "коротко",
         ]
         latest_triggers = [
             "последнее",
@@ -742,6 +744,13 @@ class AgentPlanner:
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
                     continue
+
+            if action.get("action") == "read_channel":
+                # Enforce dynamic limits and keyword-based pagination even if LLM missed it
+                action["limit"] = self._read_limit_from_text(low)
+                if self._read_followup(low) and last_action == "read_channel" and last_channel:
+                     action["before"] = last_read_anchor
+
             return action
 
         return {"action": "ignore"}
@@ -798,7 +807,8 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        # Fetch raw history for summary pass
+        recent = self.store.get_recent_history(channel_id, 50)
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -807,7 +817,7 @@ class AgentPlanner:
         raw = await self.llm.chat(
             [
                 {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
-                {"role": "user", "content": f"Текущая сводка:\n{cur or 'нет'}\n\nПоследний диалог:\n{recent_text}\n\nНовая короткая сводка:"},
+                {"role": "user", "content": f"Текущая сводка:\n{cur or 'нет'}\n\nПоследний диалог (50 сообщений):\n{recent_text}\n\nНовая короткая сводка:"},
             ],
             temperature=0.2,
             max_tokens=250,
@@ -854,6 +864,7 @@ class AgentPlanner:
 
         # Anti-spam cooldowns
         import time
+        import random
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
@@ -861,6 +872,10 @@ class AgentPlanner:
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         if now - last_autonomy_at < 120: # 2 min global
+            return None
+
+        # Probabilistic roll: 30% chance to even consider autonomous action
+        if random.random() > 0.30:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
@@ -871,11 +886,13 @@ class AgentPlanner:
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
-            active_msgs.append(r)
+            # Filter out bot messages for conversation activity detection
+            if (r.get("role") or "").lower() == "user":
+                active_msgs.append(r)
 
         if len(active_msgs) < 5:
             return None
@@ -888,8 +905,6 @@ class AgentPlanner:
         participants = []
         seen = set()
         for r in active_msgs:
-            if (r.get("role") or "").lower() != "user":
-                continue
             sid = (r.get("speaker_id") or "").strip()
             sname = (r.get("speaker_name") or "").strip()
             key = sid or sname.lower()
@@ -911,7 +926,7 @@ class AgentPlanner:
                 "content": (
                     f"Последние сообщения канала:\n{recent_text}\n\n"
                     f"Участники:\n" + ("\n".join(f"- {p}" for p in participants) if participants else "- нет карточек") + "\n\n"
-                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s (min 1200s and 300s)\n"
+                    f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s\n"
                     "Выбери действие. Если interjection или reply — они должны быть очень короткими."
                 ),
             },
@@ -930,12 +945,12 @@ class AgentPlanner:
         raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Enforce hard anti-spam cooldowns: interjection (20m), emoji (5m)
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200:
                 return {"action": "ignore"}
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300:
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:
