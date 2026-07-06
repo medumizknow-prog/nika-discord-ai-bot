@@ -109,7 +109,7 @@ class NikaDiscordClient(discord.Client):
                     self.store.record_autonomy_state(
                         channel_id,
                         count=int(current_meta.get("message_count") or 0),
-                        interjection_type=auto.get("action") or "",
+                        interjection_type=auto.get("action") or ("reply" if auto.get("action") == "contextual_reply" else auto.get("action")),
                     )
                 except Exception as e:
                     print(f"[AUTONOMY ERROR] {e}")

@@ -19,6 +19,7 @@ from .prompts import (
 from .text_utils import (
     attachment_summary,
     clean_response,
+    is_degenerate,
     is_short_text,
     is_too_similar,
     normalize_compare_text,
@@ -216,6 +217,7 @@ class AgentPlanner:
             "что еще",
             "подробнее",
             "коротко",
+            "что там было",
         ]
         summary_triggers = [
             "дай сводку",
@@ -231,6 +233,7 @@ class AgentPlanner:
             "расскажи",
             "поясни",
             "что происходило",
+            "коротко",
         ]
         latest_triggers = [
             "последнее",
@@ -307,7 +310,8 @@ class AgentPlanner:
         if not should_refresh:
             return
 
-        recent_user = self.store.get_recent_user_history(uid, channel_id=cid, limit=8)
+        # conservative social tracking
+        recent_user = self.store.get_recent_user_history(uid, channel_id=cid, limit=12)
         recent_channel = self.store.get_recent_history_rows(cid, limit=12)
         if not recent_user and not recent_channel:
             return
@@ -349,17 +353,17 @@ class AgentPlanner:
         if not isinstance(raw, dict) or not raw:
             return
 
-        summary = sanitize_summary_text(raw.get("summary") or "")
-        interests = sanitize_summary_text(raw.get("interests") or "")
-        communication_style = sanitize_summary_text(raw.get("communication_style") or "")
-        traits = sanitize_summary_text(raw.get("traits") or "")
-        relationship = sanitize_summary_text(raw.get("relationship") or "")
-        relationship_trend = sanitize_summary_text(raw.get("relationship_trend") or "")
-        opinion = sanitize_summary_text(raw.get("opinion") or "")
-        topics = sanitize_summary_text(raw.get("topics") or "")
-        activity_level = sanitize_summary_text(raw.get("activity_level") or "")
-        behaviors = sanitize_summary_text(raw.get("behaviors") or "")
-        notes = sanitize_summary_text(raw.get("notes") or "")
+        summary = sanitize_summary_text(raw.get("summary") or "")[:120]
+        interests = sanitize_summary_text(raw.get("interests") or "")[:120]
+        communication_style = sanitize_summary_text(raw.get("communication_style") or "")[:120]
+        traits = sanitize_summary_text(raw.get("traits") or "")[:120]
+        relationship = sanitize_summary_text(raw.get("relationship") or "")[:120]
+        relationship_trend = sanitize_summary_text(raw.get("relationship_trend") or "")[:120]
+        opinion = sanitize_summary_text(raw.get("opinion") or "")[:120]
+        topics = sanitize_summary_text(raw.get("topics") or "")[:120]
+        activity_level = sanitize_summary_text(raw.get("activity_level") or "")[:120]
+        behaviors = sanitize_summary_text(raw.get("behaviors") or "")[:120]
+        notes = sanitize_summary_text(raw.get("notes") or "")[:120]
         confidence_raw = raw.get("confidence")
         try:
             confidence = float(confidence_raw) if confidence_raw is not None else 0.0
@@ -699,7 +703,7 @@ class AgentPlanner:
             # If summary requested specifically and we have a fresh one
             if any(k in low for k in ["сводк", "коротк", "обсуждали", "что там было", "что происходило", "что писали", "о чем говорили", "о чём говорили"]) and last_read_summary:
                 # But if they also say "more" or "earlier", we should probably read more
-                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before"]):
+                if not any(k in low for k in ["еще", "ещё", "дальше", "more", "earlier", "до этого", "раньше", "before", "continue", "what else"]):
                     return {"action": "reply", "text": last_read_summary}
 
             # Anchor-based pagination
@@ -733,15 +737,19 @@ class AgentPlanner:
 
             if not parsed:
                 cleaned = clean_response(raw)
-                if cleaned and not self.is_duplicate_response(cid, cleaned) and not self.anchor_hit(cid, cleaned) and not self._looks_like_echo(cleaned, user_text, self.store.get_recent_history(cid, 5)):
+                if cleaned and not is_degenerate(cleaned) and not self.is_duplicate_response(cid, cleaned) and not self.anchor_hit(cid, cleaned) and not self._looks_like_echo(cleaned, user_text, self.store.get_recent_history(cid, 5)):
                     return {"action": "reply", "text": cleaned}
                 continue
 
             action = self._action_from_llm(parsed)
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
-                if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
+                if not txt or is_degenerate(txt) or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
                     continue
+
+            if action.get("action") == "read_channel":
+                action["limit"] = self._read_limit_from_text(low)
+
             return action
 
         return {"action": "ignore"}
@@ -798,7 +806,7 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        recent = self.store.get_recent_history(channel_id, 50) # Fetch raw history (increased to 50 for better summary)
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -854,13 +862,18 @@ class AgentPlanner:
 
         # Anti-spam cooldowns
         import time
+        import random
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
         last_interjection_at = self._parse_db_timestamp(meta.get("last_interjection_at"))
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
-        if now - last_autonomy_at < 120: # 2 min global
+        if now - last_autonomy_at < 120: # 2 min global autonomy cooldown
+            return None
+
+        # probabilistically decide whether to even consider autonomy (30% roll)
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)
@@ -871,7 +884,7 @@ class AgentPlanner:
         active_msgs = []
         for r in reversed(recent_rows):
             ts = self._parse_db_timestamp(r.get("created_at") or "")
-            if ts == 0.0: # If created_at is missing for some reason
+            if ts == 0.0:
                 ts = now
             if now - ts > 600: # 10 min
                 break
@@ -896,13 +909,18 @@ class AgentPlanner:
             if not key or key in seen:
                 continue
             seen.add(key)
-            participants.append(self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3))
+            card = self.store.build_profile_card(subject_id=sid, subject_name=sname, max_facts=3)
+            if card:
+                participants.append(card)
 
         recent_text = "\n".join(
             f"{(r.get('speaker_name') or 'user')}: {(r.get('content') or '').strip()}"
             for r in reversed(active_msgs[-10:])
             if (r.get("content") or "").strip()
         )
+
+        # Mark that we are attempting autonomy
+        self.store.record_autonomy_state(cid, count=int(meta.get("message_count") or 0))
 
         payload = [
             {"role": "system", "content": AUTONOMY_SYSTEM_PROMPT},
@@ -912,7 +930,7 @@ class AgentPlanner:
                     f"Последние сообщения канала:\n{recent_text}\n\n"
                     f"Участники:\n" + ("\n".join(f"- {p}" for p in participants) if participants else "- нет карточек") + "\n\n"
                     f"Cooldowns: interjection={int(now - last_interjection_at)}s, emoji={int(now - last_emoji_at)}s (min 1200s and 300s)\n"
-                    "Выбери действие. Если interjection или reply — они должны быть очень короткими."
+                    "Выбери действие: ignore, react, short_interject, contextual_reply."
                 ),
             },
         ]
@@ -927,20 +945,24 @@ class AgentPlanner:
         import time
         now = time.time()
 
-        raw = await self.llm.chat_json(prompt, temperature=0.3, max_tokens=140)
+        try:
+            raw = await self.llm.chat_json(prompt, temperature=0.4, max_tokens=140)
+        except Exception:
+            return {"action": "ignore"}
+
         action = (raw.get("action") or "ignore").strip().lower()
 
-        # Probabilistic decide is mostly handled by LLM, but we enforce hard cooldowns here
+        # Enforce hard cooldowns
         if action in {"short_interject", "contextual_reply", "reply"}:
-            if now - last_interjection_at < 1200: # 20 min
+            if now - last_interjection_at < 1200: # 20 min interjection cooldown
                 return {"action": "ignore"}
         elif action == "react":
-            if now - last_emoji_at < 300: # 5 min
+            if now - last_emoji_at < 300: # 5 min emoji cooldown
                 return {"action": "ignore"}
 
         if action in {"reply", "short_interject", "contextual_reply"}:
             text = (raw.get("text") or raw.get("message") or "").strip()
-            if text and not self._looks_like_echo(text, "", self.store.get_recent_history(str(message.channel.id), 5)):
+            if text and not is_degenerate(text) and not self._looks_like_echo(text, "", self.store.get_recent_history(str(message.channel.id), 5)):
                 return {"action": "reply", "text": text}
             return {"action": "ignore"}
 
