@@ -128,13 +128,12 @@ class AgentPlanner:
     def _looks_like_echo(self, candidate: str, user_text: str, recent) -> bool:
         if not candidate:
             return True
-        low = normalize_compare_text(candidate)
-        if not low or low in {"мм", "мм?", "м?", "а?", "э?", "эх?", "поняла", "понял", "ок", "ok"}:
+
+        from .text_utils import is_degenerate
+        if is_degenerate(candidate):
             return True
 
-        # Prevent very short responses
-        if len(low) < 2:
-            return True
+        low = normalize_compare_text(candidate)
 
         if is_too_similar(candidate, user_text, threshold=0.80):
             return True
@@ -207,15 +206,19 @@ class AgentPlanner:
             "развёрнуто",
             "детально",
             "досконально",
-            "что обсуждали",
-            "что происходило",
-            "что там писали",
-            "что писали",
-            "сводка",
             "а еще",
+            "а ещё",
             "что еще",
-            "подробнее",
-            "коротко",
+            "что ещё",
+            "еще",
+            "ещё",
+            "дальше",
+            "до этого",
+            "раньше",
+            "before that",
+            "earlier",
+            "more",
+            "continue",
         ]
         summary_triggers = [
             "дай сводку",
@@ -231,6 +234,8 @@ class AgentPlanner:
             "расскажи",
             "поясни",
             "что происходило",
+            "коротко",
+            "подробнее",
         ]
         latest_triggers = [
             "последнее",
@@ -738,6 +743,10 @@ class AgentPlanner:
                 continue
 
             action = self._action_from_llm(parsed)
+            if action.get("action") == "read_channel":
+                # Ensure the limit is dynamic based on user text keywords
+                action["limit"] = self._read_limit_from_text(user_text.lower())
+
             if action.get("action") == "reply":
                 txt = action.get("text") or ""
                 if not txt or self.is_duplicate_response(cid, txt) or self.anchor_hit(cid, txt) or self._looks_like_echo(txt, user_text, self.store.get_recent_history(cid, 5)):
@@ -798,7 +807,7 @@ class AgentPlanner:
             if now - last_summary_ts < 1200 and (current_count - last_summary_count) < 10:
                 return
 
-        recent = self.store.get_recent_history(channel_id, 30) # Fetch raw history
+        recent = self.store.get_recent_history(channel_id, 50) # Fetch raw history
         recent_text = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
         cur = (meta.get("summary") or "").strip()
         if not recent_text.strip():
@@ -854,6 +863,7 @@ class AgentPlanner:
 
         # Anti-spam cooldowns
         import time
+        import random
         now = time.time()
 
         last_autonomy_at = self._parse_db_timestamp(meta.get("last_autonomy_at"))
@@ -861,6 +871,10 @@ class AgentPlanner:
         last_emoji_at = self._parse_db_timestamp(meta.get("last_emoji_at"))
 
         if now - last_autonomy_at < 120: # 2 min global
+            return None
+
+        # 30% probabilistic roll to avoid being too intrusive
+        if random.random() > 0.3:
             return None
 
         recent_rows = self.store.get_recent_history_rows(cid, 20)

@@ -141,8 +141,9 @@ class ActionExecutor:
 
             channel_token = (action.get("channel") or "").strip()
             channel = self._resolve_channel(message.guild, channel_token) if channel_token else None
-            if not channel and self.store.get_channel_meta(str(message.channel.id)):
-                last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
+
+            last_meta = self.store.get_channel_meta(str(message.channel.id)) or {}
+            if not channel and last_meta:
                 channel = self._resolve_channel(message.guild, (last_meta.get("last_target_channel_id") or "").strip())
 
             if not channel:
@@ -154,13 +155,14 @@ class ActionExecutor:
 
             limit = max(1, min(int(action.get("limit") or 30), 80))
             before = (action.get("before") or "").strip()
+
+            # If the action didn't provide 'before', but the last action was read_channel,
+            # and we are in a 'followup' context (handled in planner, but here we just use what planner gives)
             before_obj = discord.Object(id=int(before)) if before.isdigit() else None
 
             # Use a slightly larger scan window to avoid missing the tail around anchors.
             scan_limit = min(100, max(limit + 10, 20))
             items = []
-            first_message_id = ""
-            last_message_id = ""
             history_kwargs = {"limit": scan_limit, "oldest_first": False}
             if before_obj:
                 history_kwargs["before"] = before_obj
@@ -181,12 +183,14 @@ class ActionExecutor:
                     break
 
             if not items:
+                # Keep existing anchors if we found nothing, but update metadata
                 self.store.record_read_state(
                     str(message.channel.id),
                     target_channel_id=str(channel.id),
                     limit=limit,
-                    first_message_id="",
-                    last_message_id="",
+                    anchor_message_id=last_meta.get("last_read_anchor_message_id") or "",
+                    first_message_id=last_meta.get("last_read_first_message_id") or "",
+                    last_message_id=last_meta.get("last_read_last_message_id") or "",
                 )
                 return {
                     "kind": "observation",
@@ -203,11 +207,14 @@ class ActionExecutor:
             first_message_id = items[0]["id"]
             last_message_id = items[-1]["id"]
 
+            # Anchor for "older" (before) is the oldest message in the current batch
+            new_anchor = first_message_id
+
             self.store.record_read_state(
                 str(message.channel.id),
                 target_channel_id=str(channel.id),
                 limit=limit,
-                anchor_message_id=first_message_id, # Oldest of current batch is anchor for "earlier"
+                anchor_message_id=new_anchor,
                 first_message_id=first_message_id,
                 last_message_id=last_message_id,
             )
@@ -217,7 +224,7 @@ class ActionExecutor:
                 "channel_id": str(channel.id),
                 "channel_name": channel.name,
                 "text": "\n".join(f"{item['author']}: {item['text']}" for item in items),
-                "anchor_message_id": first_message_id,
+                "anchor_message_id": new_anchor,
                 "first_message_id": first_message_id,
                 "last_message_id": last_message_id,
                 "limit": limit,
@@ -231,6 +238,8 @@ class ActionExecutor:
             text = (action.get("text") or "").strip()
             if not channel or not text:
                 return {"kind": "error", "text": "Не хватает данных для отправки."}
+
+            # Explicit permission check
             perms = channel.permissions_for(message.guild.me) if message.guild.me else None
             if perms and not perms.send_messages:
                 return {"kind": "error", "text": "У меня нет прав писать в тот канал."}

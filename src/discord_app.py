@@ -47,7 +47,7 @@ class NikaDiscordClient(discord.Client):
                     self.store.ensure_user_card(str(member.id), username=member.name, display_name=member.display_name)
 
     async def on_message(self, message: discord.Message):
-        if message.author.bot:
+        if message.author.bot or (self.user and message.author.id == self.user.id):
             return
 
         channel_id = str(message.channel.id)
@@ -88,6 +88,14 @@ class NikaDiscordClient(discord.Client):
             auto = await self.planner.run_autonomy(message)
             if auto.get("action") in {"react", "post_thought", "reply"}:
                 try:
+                    # Check permissions for autonomy
+                    perms = message.channel.permissions_for(message.guild.me) if message.guild and message.guild.me else None
+                    if perms:
+                        if auto.get("action") == "reply" and not perms.send_messages:
+                            return
+                        if auto.get("action") == "react" and not perms.add_reactions:
+                            return
+
                     result = await self.executor.execute(message, auto)
 
                     # Silent autonomy for react/post_thought, visible interjection for reply.
@@ -101,7 +109,6 @@ class NikaDiscordClient(discord.Client):
                         self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
 
                     elif result.get("kind") == "status" and result.get("text"):
-                        # Future non-silent autonomous actions may use this.
                         self.store.add_message(channel_id, guild_id, "assistant", str(self.user.id) if self.user else "", self.settings.bot_name, result["text"])
 
                     # Mark cooldown after autonomous intervention.
