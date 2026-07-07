@@ -5,10 +5,24 @@ from typing import Optional
 def normalize_compare_text(text: str) -> str:
     if not text:
         return ""
-    text = text.lower()
-    text = re.sub(r"[^\w\sа-яё]", "", text, flags=re.IGNORECASE)
+    text = text.lower().replace("ё", "е")
+    # Preserve alphanumeric but remove extra punctuation.
+    # \w in Python 3 covers both Latin and Cyrillic if flags=re.UNICODE (default)
+    text = re.sub(r"[^\w\sа-я]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def is_degenerate(text: str) -> bool:
+    if not text:
+        return True
+    low = normalize_compare_text(text)
+    # Filler tokens from requirements
+    bad = {
+        "мм", "ммм", "мда", "мдя", "а", "э", "ээ", "ээ", "эх", "ок", "ok",
+        "понял", "поняла", "ясно", "и че", "ну", "типа", "хз", "так"
+    }
+    return not low or low in bad
 
 
 def is_too_similar(a: str, b: str, threshold: float = 0.85) -> bool:

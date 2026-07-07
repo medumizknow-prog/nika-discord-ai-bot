@@ -67,7 +67,20 @@ class MemoryStore:
         )
         """)
 
-
+        # Ensure profiles table exists
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            user_id TEXT PRIMARY KEY,
+            username TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            preferred_name TEXT DEFAULT '',
+            relationship TEXT DEFAULT '',
+            traits TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            affinity INTEGER DEFAULT 0,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
         self.cur.execute("""
         CREATE TABLE IF NOT EXISTS user_cards (
@@ -277,9 +290,19 @@ class MemoryStore:
         self.upsert_profile_fields(user_id, notes=new_notes)
 
     def adjust_affinity(self, user_id: str, delta: int) -> None:
+        # Cross-table consistent update
         self.cur.execute(
             """
             UPDATE profiles
+            SET affinity = COALESCE(affinity, 0) + ?,
+                last_seen = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (delta, user_id),
+        )
+        self.cur.execute(
+            """
+            UPDATE user_cards
             SET affinity = COALESCE(affinity, 0) + ?,
                 last_seen = CURRENT_TIMESTAMP
             WHERE user_id = ?
